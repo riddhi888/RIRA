@@ -18,8 +18,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
           id: '/',
-          name: 'MY BEST FRIEND',
-          short_name: 'Best Friend',
+          name: 'RIRA',
+          short_name: 'RIRA',
           description:
             'Personal AI companion app featuring two customizable best friends with separate memories, voice input, and multilingual chat.',
           theme_color: '#050505',

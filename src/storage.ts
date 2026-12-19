@@ -6,6 +6,7 @@ import {
   type ChatMessage,
   type DarkThemePreferences,
   type MemoryItem,
+  type RomanceIntensity,
   type ScheduleSettings,
   type UserSettings,
   type VoicePreferences,
@@ -151,6 +152,7 @@ export const DEFAULT_CHARACTERS: Record<CharacterId, CharacterProfile> = {
     tone: 'Grounded, witty, caring, playful, and supportive',
     bio: 'Your close male AI best friend for real talks, easy laughs, playful teasing, curious deep dives, and steady support whenever you need it.',
     preferredLanguage: 'auto',
+    romanceIntensity: 'playful',
     photoDataUrl: null,
     updatedAt: Date.now(),
   },
@@ -164,6 +166,7 @@ export const DEFAULT_CHARACTERS: Record<CharacterId, CharacterProfile> = {
     tone: 'Warm, expressive, sweet, playful, and empathetic',
     bio: 'Your close female AI best friend for heartfelt check-ins, shared jokes, spontaneous stories, playlist talks, and gentle comfort on hard days.',
     preferredLanguage: 'auto',
+    romanceIntensity: 'playful',
     photoDataUrl: null,
     updatedAt: Date.now(),
   },
@@ -319,24 +322,39 @@ export function saveLocalAvatar(characterId: CharacterId, dataUrl: string | null
   }
 }
 
+const VALID_ROMANCE_LEVELS = new Set<RomanceIntensity>(['off', 'subtle', 'playful', 'romantic']);
+
+export function normalizeRomanceIntensity(value: unknown): RomanceIntensity {
+  return typeof value === 'string' && VALID_ROMANCE_LEVELS.has(value as RomanceIntensity)
+    ? (value as RomanceIntensity)
+    : 'playful';
+}
+
 export function loadLocalCharacter(characterId: CharacterId): CharacterProfile {
   const key = characterId === 'male' ? STORAGE_KEYS.CHARACTER_MALE : STORAGE_KEYS.CHARACTER_FEMALE;
   const fallback = DEFAULT_CHARACTERS[characterId];
   const parsed = safeParse<Partial<CharacterProfile>>(localStorage.getItem(key), fallback);
   const avatar = loadLocalAvatar(characterId);
+  const dedicatedRomance = localStorage.getItem(`rira_romance_${characterId}`);
+  const romanceIntensity = normalizeRomanceIntensity(
+    dedicatedRomance ?? parsed.romanceIntensity ?? fallback.romanceIntensity
+  );
   return {
     ...fallback,
     ...parsed,
     id: characterId,
     gender: characterId,
+    romanceIntensity,
     photoDataUrl: avatar,
   };
 }
 
 export function saveLocalCharacter(profile: CharacterProfile): void {
   const key = profile.id === 'male' ? STORAGE_KEYS.CHARACTER_MALE : STORAGE_KEYS.CHARACTER_FEMALE;
+  const romanceIntensity = normalizeRomanceIntensity(profile.romanceIntensity);
   const { photoDataUrl, ...meta } = profile;
-  localStorage.setItem(key, JSON.stringify(meta));
+  localStorage.setItem(key, JSON.stringify({ ...meta, romanceIntensity }));
+  localStorage.setItem(`rira_romance_${profile.id}`, romanceIntensity);
   saveLocalAvatar(profile.id, photoDataUrl);
 }
 
@@ -394,6 +412,9 @@ export function loadLocalStyleProfile(characterId: CharacterId): WhatsAppStylePr
     emotionalCommunication: String(parsed.emotionalCommunication || '').slice(0, 350),
     messageLengthAndReplyPatterns: String(parsed.messageLengthAndReplyPatterns || '').slice(0, 350),
     emojiHabits: String(parsed.emojiHabits || '').slice(0, 200),
+    nicknamesAndTerms: String(
+      localStorage.getItem(`rira_style_nicknames_${characterId}`) ?? parsed.nicknamesAndTerms ?? ''
+    ).slice(0, 250),
     styleSummary: String(parsed.styleSummary || '').slice(0, 500),
     importedAt: Number(parsed.importedAt) || Date.now(),
     updatedAt: Number(parsed.updatedAt) || Date.now(),
@@ -406,9 +427,16 @@ export function saveLocalStyleProfile(
 ): void {
   const key = characterId === 'male' ? STORAGE_KEYS.STYLE_MALE : STORAGE_KEYS.STYLE_FEMALE;
   if (profile) {
-    localStorage.setItem(key, JSON.stringify(profile));
+    const cleanNick = String(profile.nicknamesAndTerms || '').slice(0, 250);
+    localStorage.setItem(key, JSON.stringify({ ...profile, nicknamesAndTerms: cleanNick }));
+    if (cleanNick) {
+      localStorage.setItem(`rira_style_nicknames_${characterId}`, cleanNick);
+    } else {
+      localStorage.removeItem(`rira_style_nicknames_${characterId}`);
+    }
   } else {
     localStorage.removeItem(key);
+    localStorage.removeItem(`rira_style_nicknames_${characterId}`);
   }
 }
 

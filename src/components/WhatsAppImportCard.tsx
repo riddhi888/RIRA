@@ -146,14 +146,15 @@ export const WhatsAppImportCard: React.FC<WhatsAppImportCardProps> = ({
 
   const traitCards = savedProfile
     ? [
-        { label: 'Speaking Patterns', value: savedProfile.speakingPatterns },
-        { label: 'Vocabulary & Fillers', value: savedProfile.vocabulary },
-        { label: 'Bengali & Banglish Style', value: savedProfile.bengaliBanglishStyle },
+        { label: 'Speaking Patterns & Tone', value: savedProfile.speakingPatterns },
+        { label: 'Vocabulary & Expressions', value: savedProfile.vocabulary },
+        { label: 'Language & Register Style', value: savedProfile.bengaliBanglishStyle },
         { label: 'Humor & Teasing', value: savedProfile.humorAndTeasing },
+        { label: 'Nicknames & Pet Names', value: savedProfile.nicknamesAndTerms || '' },
         { label: 'Caring Expressions', value: savedProfile.caringExpressions },
         { label: 'Emotional Communication', value: savedProfile.emotionalCommunication },
         {
-          label: 'Message Length & Reply Patterns',
+          label: 'Texting Habits & Reply Rhythm',
           value: savedProfile.messageLengthAndReplyPatterns,
         },
         { label: 'Emoji Habits', value: savedProfile.emojiHabits },
@@ -346,7 +347,7 @@ export const WhatsAppImportCard: React.FC<WhatsAppImportCardProps> = ({
               <div className="rounded-xl border border-[#A855F7]/15 bg-[#050505] px-3 py-2">
                 <div className="text-[10px] uppercase tracking-wider text-[#8C7CA8]">Script Mix</div>
                 <div className="text-xs font-semibold text-white font-mono-num mt-0.5">
-                  BN {speakerMetrics.bengaliScriptPercent}% · BL {speakerMetrics.banglishPercent}% · EN {speakerMetrics.englishPercent}%
+                  BN {speakerMetrics.bengaliScriptPercent}% · BL {speakerMetrics.banglishPercent}% · HI {speakerMetrics.hindiPercent}% · EN {speakerMetrics.englishPercent}%
                 </div>
               </div>
               <div className="rounded-xl border border-[#A855F7]/15 bg-[#050505] px-3 py-2">

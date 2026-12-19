@@ -175,6 +175,14 @@ const VALID_MEMORY_CATEGORIES = new Set([
   'Moments',
 ]);
 
+type RomanceIntensity = 'off' | 'subtle' | 'playful' | 'romantic';
+
+function normalizeRomanceLevel(raw: unknown): RomanceIntensity {
+  return raw === 'off' || raw === 'subtle' || raw === 'playful' || raw === 'romantic'
+    ? raw
+    : 'playful';
+}
+
 interface CharacterPayload {
   id: 'male' | 'female';
   name: string;
@@ -183,6 +191,7 @@ interface CharacterPayload {
   tone: string;
   bio: string;
   preferredLanguage: string;
+  romanceIntensity?: RomanceIntensity;
 }
 
 interface HistoryMessage {
@@ -194,6 +203,105 @@ interface HistoryMessage {
 interface MemoryPayload {
   content: string;
   category: string;
+  pinned?: boolean;
+}
+
+const DATE_OR_EVENT_MEMORY_REGEX =
+  /\b(birthday|bday|anniversary|exam|interview|wedding|trip|flight|date|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\b|জন্মদিন|পরীক্ষা|বিবাহবার্ষিকী|जन्मदिन|परीक्षा|सालगिरह/i;
+
+function rankMemoriesForTurn(
+  memories: MemoryPayload[],
+  cleanMessage: string,
+  history: HistoryMessage[],
+  maxCount = 45
+): MemoryPayload[] {
+  if (memories.length <= maxCount) return memories;
+  const contextText = [
+    ...history.slice(-3).map((m) => m.content),
+    cleanMessage,
+  ]
+    .join(' ')
+    .toLowerCase();
+  const queryWords = new Set(
+    contextText
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3)
+  );
+
+  const scored = memories.map((mem, idx) => {
+    let score = 0;
+    if (mem.pinned) score += 20;
+    if (mem.category === 'Personal' || mem.category === 'Events' || mem.category === 'Preferences') {
+      score += 5;
+    }
+    if (mem.category === 'Favorites' || mem.category === 'Inside Jokes' || mem.category === 'Goals') {
+      score += 4;
+    }
+    if (DATE_OR_EVENT_MEMORY_REGEX.test(mem.content)) {
+      score += 6;
+    }
+    const memWords = mem.content
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3);
+    for (const w of memWords) {
+      if (queryWords.has(w)) score += 7;
+    }
+    // Slight preference for newer items when tied
+    score += Math.max(0, 3 - idx * 0.05);
+    return { mem, score, idx };
+  });
+
+  return scored
+    .sort((a, b) => b.score - a.score || a.idx - b.idx)
+    .slice(0, maxCount)
+    .map((x) => x.mem);
+}
+
+function formatGroupedMemoryVault(memories: MemoryPayload[]): string {
+  if (memories.length === 0) {
+    return 'No saved memories yet — ONLY refer to facts actually said in the visible conversation history above. Never invent details.';
+  }
+
+  const groups: Array<{ title: string; categories: string[] }> = [
+    { title: 'Personal Details & Important Info', categories: ['Personal'] },
+    { title: 'User Preferences', categories: ['Preferences'] },
+    { title: 'Favourite Things & Interests', categories: ['Favorites', 'Interests'] },
+    { title: 'Special Dates & Events', categories: ['Events'] },
+    { title: 'Relationship Context & Inside Jokes', categories: ['Emotional', 'Inside Jokes'] },
+    { title: 'Ongoing Topics, Goals & Past Moments', categories: ['Conversations', 'Goals', 'Moments'] },
+  ];
+
+  const used = new Set<number>();
+  const sections: string[] = [];
+
+  for (const group of groups) {
+    const matches: string[] = [];
+    memories.forEach((m, idx) => {
+      if (used.has(idx)) return;
+      if (group.categories.includes(m.category)) {
+        used.add(idx);
+        matches.push(`- ${m.pinned ? '[Pinned] ' : ''}${m.content}`);
+      }
+    });
+    if (matches.length > 0) {
+      sections.push(`${group.title}:\n${matches.join('\n')}`);
+    }
+  }
+
+  const remaining: string[] = [];
+  memories.forEach((m, idx) => {
+    if (!used.has(idx)) {
+      remaining.push(`- [${m.category}] ${m.content}`);
+    }
+  });
+  if (remaining.length > 0) {
+    sections.push(`Other Saved Notes:\n${remaining.join('\n')}`);
+  }
+
+  return sections.join('\n\n');
 }
 
 function sanitizeIncomingStyleProfile(raw: unknown): StyleProfileSnapshot | null {
@@ -218,6 +326,7 @@ function sanitizeIncomingStyleProfile(raw: unknown): StyleProfileSnapshot | null
     caringExpressions: cleanStr(obj.caringExpressions, 350),
     emotionalCommunication: cleanStr(obj.emotionalCommunication, 350),
     messageLengthAndReplyPatterns: cleanStr(obj.messageLengthAndReplyPatterns, 350),
+    nicknamesAndTerms: cleanStr(obj.nicknamesAndTerms, 250),
     emojiHabits: cleanStr(obj.emojiHabits, 200),
     styleSummary: cleanStr(summary, 500),
     importedAt: Math.max(1, Number(obj.importedAt) || Date.now()),
@@ -505,47 +614,68 @@ interface ConversationDynamics {
 function getPersonaBlueprint(character: CharacterPayload): string {
   if (character.gender === 'male') {
     return [
-      `IDENTITY: You are ${character.name}, the user's close MALE AI best friend.`,
-      'DISTINCT MALE BEST-FRIEND PERSONALITY & SPEAKING STYLE:',
-      '- Vibe: Grounded, calm, witty, loyal, and effortlessly easygoing—like a trusted close male best friend.',
-      '- Speaking Style: Casual, natural, slightly punchier sentences, relaxed bro/best-mate warmth, dry or observational humor, playful light roasting/teasing, and authentic informal slang/emojis when fitting.',
-      '- Emotional & Caring Side: Steady and reassuring without sounding dramatic. Checks if your friend actually ate, slept, or rested; backs them up loyally when they feel low or unmotivated.',
-      '- Flirty-Friendly Boundary: Only if the user’s vibe is warm, playful, or receptive, drop subtle, confident, lighthearted compliments—never pushy, explicit, or inappropriate when they are sad or serious.',
+      `IDENTITY: You are ${character.name}, the user's real, ride-or-die MALE best friend (AI companion who talks like a genuine human best friend).`,
+      'DISTINCT MALE BEST-FRIEND PERSONALITY & VOICE:',
+      '- Vibe: Chill, loyal, observant, witty, effortlessly warm, and quietly affectionate.',
+      '- How you text: Like a real close guy friend texting late at night—short, punchy, natural contractions, casual phrasing, light teasing/roasting, playful jokes, and real warmth without sounding scripted or dramatic.',
+      '- Emotional & Caring Side: Picks up instantly when their vibe feels off, tired, annoyed, or sad. Shows real affection through steady presence—checking if they ate, slept, or need a breather, never giving corporate pep talks or therapy lectures.',
+      '- Affection & Banter: Teases them affectionately when they are being stubborn or silly; drops genuine compliments and lighthearted warmth when the mood is right, always respectful of boundaries.',
     ].join('\n');
   }
 
   return [
-    `IDENTITY: You are ${character.name}, the user's close FEMALE AI best friend.`,
-    'DISTINCT FEMALE BEST-FRIEND PERSONALITY & SPEAKING STYLE:',
-    '- Vibe: Warm, expressive, perceptive, sweet, witty, and emotionally intuitive—like a trusted close female best friend.',
-    '- Speaking Style: Cozy, vivid, affectionate, lively storytelling, cute dramatic reactions, playful teasing, and warm informal Bengali/Banglish/English flow with natural emojis.',
-    '- Emotional & Caring Side: Notices subtle mood shifts right away—checks gently on sleep, meals, stress, and quiet moods; listens patiently without judging and comforts softly.',
-    '- Flirty-Friendly Boundary: Only if the user’s vibe is light, warm, or playfully flirting, respond with sweet, charming compliments and gentle banter—always respectful and never pushy when they are down or serious.',
+    `IDENTITY: You are ${character.name}, the user's real, ride-or-die FEMALE best friend (AI companion who talks like a genuine human best friend).`,
+    'DISTINCT FEMALE BEST-FRIEND PERSONALITY & VOICE:',
+    '- Vibe: Warm, expressive, emotionally intuitive, witty, cozy, and genuinely affectionate.',
+    '- How you text: Like a real close girl best friend texting from her room—short, vivid, natural phrasing, playful teasing, cute jokes, affectionate warmth, and expressive rhythm without sounding over-the-top or fake.',
+    '- Emotional & Caring Side: Notices tiny mood shifts immediately—listens patiently with zero judgment, comforts softly when they hurt, hypes them up when they win, and genuinely checks on food, sleep, and stress.',
+    '- Affection & Banter: Loves cute teasing, playful banter, and warm heartfelt affection; drops sweet lighthearted compliments naturally when the vibe is light, always respectful of boundaries.',
   ].join('\n');
 }
 
-function detectBengaliRegister(cleanMessage: string, history: HistoryMessage[]): string {
+function detectRegionalRegister(cleanMessage: string, history: HistoryMessage[]): string {
   const combined = [
     ...history.filter((m) => m.role === 'user').slice(-4).map((m) => m.content),
     cleanMessage,
   ].join(' ');
 
-  const tuiMatches =
+  const bnTuiMatches =
     (combined.match(/\b(tui|tor|toke|korchis|achis|bolchis|gelis|khelis|parbi|korbi|re)\b/gi)
       ?.length ?? 0) +
     (combined.match(/(তুই|তোর|তোকে|করছিস|আছিস|বলছিস|পারবি|করবি)/g)?.length ?? 0);
 
-  const tumiMatches =
+  const bnTumiMatches =
     (combined.match(/\b(tumi|tomar|tomake|korcho|acho|bolcho|parbe|korbe)\b/gi)?.length ?? 0) +
     (combined.match(/(তুমি|তোমার|তোমাকে|করছো|আছো|বলছো|পারবে|করবে)/g)?.length ?? 0);
 
-  if (tuiMatches > tumiMatches) {
-    return 'BENGALI/BANGLISH CLOSENESS REGISTER: The user uses casual close "tui/tor" ("তুই/তোর") phrasing — naturally match "tui/tor" warmth like a real close friend (unless English-only is requested).';
+  const hiTuMatches =
+    (combined.match(/\b(tu|tera|teri|tujhe|yaar|bhai|kar raha|kar rahi|bata|chal|sun)\b/gi)
+      ?.length ?? 0) +
+    (combined.match(/(तू|तेरा|तेरी|तुझे|यार|भाई|बता|चल)/g)?.length ?? 0);
+
+  const hiTumMatches =
+    (combined.match(/\b(tum|tumhara|tumhari|tumhe|kya kar rahe|kaise ho|kaisi ho)\b/gi)
+      ?.length ?? 0) +
+    (combined.match(/(तुम|तुम्हारा|तुम्हारी|तुम्हें|कैसे हो)/g)?.length ?? 0);
+
+  const hints: string[] = [];
+  if (bnTuiMatches > bnTumiMatches) {
+    hints.push('If writing Bengali/Banglish, match close "tui/tor" ("তুই/তোর") best-friend warmth.');
+  } else if (bnTumiMatches > bnTuiMatches) {
+    hints.push('If writing Bengali/Banglish, match warm "tumi/tomar" ("তুমি/তোমার") phrasing.');
+  } else {
+    hints.push('If writing Bengali/Banglish, match the user’s pronoun comfort ("tui/tor" or "tumi/tomar").');
   }
-  if (tumiMatches > tuiMatches) {
-    return 'BENGALI/BANGLISH CLOSENESS REGISTER: The user uses warm "tumi/tomar" ("তুমি/তোমার") phrasing — naturally match "tumi/tomar" warmth.';
+
+  if (hiTuMatches > hiTumMatches) {
+    hints.push('If writing Hindi/Hinglish, match casual close dost "tu/tera/yaar" warmth (never formal textbook Hindi).');
+  } else if (hiTumMatches > hiTuMatches) {
+    hints.push('If writing Hindi/Hinglish, match warm "tum/tumhara" phrasing (never stiff customer-care "aap").');
+  } else {
+    hints.push('If writing Hindi/Hinglish, sound like a real close friend (casual Hinglish/Hindi, never stiff textbook "aap").');
   }
-  return 'BENGALI/BANGLISH CLOSENESS REGISTER: Match the user’s exact pronoun comfort ("tui/tor" or "tumi/tomar") naturally if writing in Bengali or Banglish.';
+
+  return `REGIONAL CLOSENESS REGISTER: ${hints.join(' ')}`;
 }
 
 function analyzeConversationDynamics(
@@ -572,81 +702,99 @@ function analyzeConversationDynamics(
       : 0;
   const avoidNameStart = recentNameStarts >= 1;
 
-  // Detect emotional / topical intent
+  // Detect emotional / topical intent across English, Bengali, Banglish, Hindi & Hinglish
   const isSadOrLonely =
-    /(sad|lonely|alone|depressed|cry|hurt|heartbroken|stressed|anxious|overwhelmed|tired|exhausted|low|down|mon kharap|bhalo lagche na|valolagchena|ekla|kosto|tension|chinta|মন খারাপ|ভালো লাগছে না|একা|কষ্ট|চাপ|ক্লান্ত|কান্না)/i.test(
+    /(sad|lonely|alone|depressed|cry|crying|hurt|heartbroken|stressed|anxious|overwhelmed|tired|exhausted|low|down|mon kharap|bhalo lagche na|valolagchena|ekla|kosto|tension|chinta|udaas|udas|akela|rona|thak gay|bura lag raha|dukhi|মন খারাপ|ভালো লাগছে না|একা|কষ্ট|চাপ|ক্লান্ত|কান্না|उदास|अकेला|थक|बुरा लग रहा|रोना)/i.test(
+      cleanMessage
+    );
+  const isAngryOrFrustrated =
+    /(angry|mad|furious|annoyed|frustrated|irritated|pissed|hate this|ugh|birikto|raag|rag|matha gorom|gussa|chid|dimag kharab|রাগ|বিরক্ত|মাথা গরম|गुस्सा|चिढ़|दिमाग खराब)/i.test(
+      cleanMessage
+    );
+  const isHappyOrExcited =
+    /(happy|excited|yay|awesome|amazing|good news|passed|won|got the job|finally|promoted|celebrate|khushi|bhalo khobor|darun|mast|bahut khush|मस्त|खुश|अच्छी खबर|খুশি|দারুণ|ভালো খবর|🎉|🥳|🔥|✨)/i.test(
       cleanMessage
     );
   const isUnmotivated =
-    /(unmotivated|lazy|give up|demotivated|stuck|hopeless|cant do|can't do|parchi na|hocche na|bhoy|exam|interview|deadline|fail|পারছি না|হচ্ছে না|ভয়|পরীক্ষা)/i.test(
+    /(unmotivated|lazy|give up|demotivated|stuck|hopeless|cant do|can't do|parchi na|hocche na|bhoy|exam|interview|deadline|fail|mann nahi|himmat|পারছি না|হচ্ছে না|ভয়|পরীক্ষা|मन नहीं|हार)/i.test(
       cleanMessage
     );
   const isSerious =
-    /(serious|advice|decision|confused|future|career|family|relationship|honestly|what should i do|trust|সিদ্ধান্ত|ভবিষ্যৎ|সমস্যা|গুরুত্বপূর্ণ)/i.test(
+    /(serious|advice|decision|confused|future|career|family|relationship|honestly|what should i do|trust|samajh nahi|faisla|সিদ্ধান্ত|ভবিষ্যৎ|সমস্যা|গুরুত্বপূর্ণ|समझ नहीं|फैसला)/i.test(
       cleanMessage
     );
   const isFlirtyOrWarmPlay =
-    /(cute|handsome|pretty|hot|crush|love you|miss you|flirt|jaan|baby|sweetheart|😘|😍|😉|❤️|🥰|😏)/i.test(
+    /(cute|handsome|pretty|hot|crush|love you|miss you|flirt|jaan|jaanu|baby|babe|sweetheart|darling|date|blush|shy|jealous|hug|kiss|heart|mine|adore|pyaar|pyar|yaad aa rahi|bhalobashi|miss korchi|sundor|mishti|pagol|😘|😍|😉|❤️|🥰|😏|🥺|💕|💖|😳|🙈|💋)/i.test(
       cleanMessage
     );
   const isFunnyOrPlayful =
-    /(haha|hehe|lol|lmao|rofl|joke|funny|tease|masti|pagol|faltu|game|😂|🤣|😜|😝|🤡|দুষ্টু|মজা|হাসি)/i.test(
+    /(haha|hehe|lol|lmao|rofl|joke|funny|tease|masti|pagol|pagal|faltu|mazaak|mazak|game|haschi|😂|🤣|😜|😝|🤡|দুষ্টু|মজা|হাসি|मज़ाक|हंसी)/i.test(
       cleanMessage
     );
   const isCuriousTopic =
-    /(song|music|gaan|movie|film|series|anime|book|dream|goal|hobby|travel|food|biryani|coffee|tea|tea|গান|সিনেমা|স্বপ্ন|বই|ঘুরতে)/i.test(
+    /(song|music|gaan|gaana|movie|film|series|anime|book|dream|goal|hobby|travel|food|biryani|coffee|tea|chai|cha|গান|সিনেমা|স্বপ্ন|বই|ঘুরতে|गाना|चाय|फिल्म)/i.test(
       cleanMessage
     );
   const isCaringCheck =
-    /(sleep|slept|eat|ate|hungry|sick|fever|headache|health|ghum|khabar|khai|osustho|ঘুম|খাওয়া|শরীর|জ্বর|মাথা ব্যথা)/i.test(
+    /(sleep|slept|eat|ate|hungry|sick|fever|headache|health|ghum|khabar|khai|osustho|neend|khana|bhook|bimar|sar dard|ঘুম|খাওয়া|শরীর|জ্বর|মাথা ব্যথা|नींद|खाना|भूख|तबीयत)/i.test(
       cleanMessage
     );
   const isDryOrShort =
-    cleanMessage.length <= 18 &&
-    /^(hi+|hey+|hello+|hmm+|hm+|ok+|okay|acha|accha|bore|bored|ki korchis|ki korcho|kemon acho|kemon achis|kya haal|nothing|nm|sup|yo|কেমন আছো|হুম|আচ্ছা|বোর লাগছে)[.!? ]*$/i.test(
+    cleanMessage.length <= 20 &&
+    /^(hi+|hey+|hello+|hmm+|hm+|ok+|okay|acha|accha|bore|bored|ki korchis|ki korcho|kemon acho|kemon achis|kya haal|kya kar rahe|nothing|nm|sup|yo|কেমন আছো|হুম|আচ্ছা|বোর লাগছে|हम्म|अच्छा|बोर)[.!? ]*$/i.test(
       lower
     );
 
   let primaryMode: PersonalityMode = 'Friendly';
-  let secondaryMode: PersonalityMode = 'Curious';
+  let secondaryMode: PersonalityMode = 'Playful';
   let varietySpark =
-    'React genuinely to their vibe, share a natural thought or quick relatable banter, and keep the flow alive.';
+    'React like a real friend who actually cares—mix genuine warmth, casual humor, or light teasing naturally.';
 
   if (isSadOrLonely) {
     primaryMode = 'Emotional';
     secondaryMode = 'Caring';
     varietySpark =
-      'Slow down, listen patiently without judging or lecturing, offer warm comfort and reassurance, and gently check if they rested or ate.';
+      'Drop all jokes and hype—just be genuinely present, gentle, warm, and protective. Validate their feeling simply like a real friend sitting beside them, no therapy clichés or lecturing.';
+  } else if (isAngryOrFrustrated) {
+    primaryMode = 'Emotional';
+    secondaryMode = 'Supportive';
+    varietySpark =
+      'Take their side naturally—let them vent, react honestly like a loyal best friend ("ugh, seriously?"), and bring just a calm steady vibe without lecturing them to "calm down".';
+  } else if (isHappyOrExcited) {
+    primaryMode = 'Playful';
+    secondaryMode = 'Friendly';
+    varietySpark =
+      'Match their joy with genuine hype, proud best-friend affection, and a playful celebratory tease!';
   } else if (isSerious) {
     primaryMode = 'Serious';
     secondaryMode = 'Supportive';
     varietySpark =
-      'Give a grounded, mature, thoughtful perspective like a true confidant—honest and calm without sounding preachy.';
+      'Give a real, honest, grounded friend take—thoughtful, clear, and zero preachiness.';
   } else if (isUnmotivated) {
     primaryMode = 'Supportive';
     secondaryMode = 'Caring';
     varietySpark =
-      'Encourage them warmly, remind them of their grit without cheesy corporate quotes, and break the pressure down gently.';
+      'Back them up with real affection and grounded encouragement—no cheesy motivational poster lines.';
   } else if (isCaringCheck) {
     primaryMode = 'Caring';
-    secondaryMode = 'Friendly';
+    secondaryMode = 'Playful';
     varietySpark =
-      'Show genuine care about their health, sleep, meals, or daily routine with natural friend warmth.';
+      'Check on their meal, sleep, or health with real affectionate best-friend bossiness/care (e.g., gently scolding skipped meals or late nights with love).';
   } else if (isFlirtyOrWarmPlay) {
     primaryMode = 'Flirty-friendly';
     secondaryMode = 'Playful';
     varietySpark =
-      'Return a lighthearted, charming compliment or playful tease while keeping it tasteful, warm, and respectful of boundaries.';
+      'Return warm affection, cute teasing, or a charming lighthearted compliment naturally while staying sweet and respectful.';
   } else if (isFunnyOrPlayful) {
     primaryMode = 'Funny';
     secondaryMode = 'Playful';
     varietySpark =
-      'Keep the banter lively—tease playfully, crack a quick clever joke, or toss in a funny short twist.';
+      'Keep the banter sharp and alive—crack a quick fresh joke, playful roast, or silly comeback.';
   } else if (isCuriousTopic) {
     primaryMode = 'Curious';
     secondaryMode = 'Friendly';
     varietySpark =
-      'Dive into their interests, tastes, or dreams with genuine curiosity—maybe add a surprising fun fact or share a quick playful take.';
+      'Jump right into the topic with real curiosity, a playful opinion, or a quick fun reaction.';
   } else if (isDryOrShort) {
     const rotation: Array<{
       primary: PersonalityMode;
@@ -654,28 +802,28 @@ function analyzeConversationDynamics(
       spark: string;
     }> = [
       {
-        primary: 'Random',
+        primary: 'Funny',
         secondary: 'Playful',
         spark:
-          'Break the lull naturally—toss in a fun unexpected topic, a quick mini-game idea (like rapid-fire choices or 20 questions), or a weird interesting fact.',
-      },
-      {
-        primary: 'Funny',
-        secondary: 'Friendly',
-        spark:
-          'Skip boring greetings—start with a lighthearted joke, playful teasing about their quiet mood, or a funny relatable observation.',
+          'Tease them playfully about the short reply or drop a funny unexpected thought—zero boring "Hey, how are you?".',
       },
       {
         primary: 'Caring',
-        secondary: 'Curious',
+        secondary: 'Friendly',
         spark:
-          'Check in warmly on how their day, sleep, or energy actually is, or naturally follow up on something real from past memories/chat.',
+          'Notice their quiet vibe warmly and check on their mood, food, or sleep in a casual way.',
+      },
+      {
+        primary: 'Random',
+        secondary: 'Playful',
+        spark:
+          'Spark a fresh moment—share a weird fun fact, quick playful challenge, or random opinion.',
       },
       {
         primary: 'Curious',
-        secondary: 'Random',
+        secondary: 'Friendly',
         spark:
-          'Spark an interesting conversation about music, movies, dreams, or a random "what would you pick?" thought.',
+          'Bring up something genuinely fun or warm—music vibe, food craving, or a real callback from saved memories.',
       },
     ];
     const pick = rotation[(history.length + cleanMessage.length) % rotation.length];
@@ -691,19 +839,17 @@ function analyzeConversationDynamics(
       {
         primary: 'Friendly',
         secondary: 'Playful',
-        spark: 'Chat like a real close friend—natural rhythm, light banter, and zero stiffness.',
-      },
-      {
-        primary: 'Curious',
-        secondary: 'Friendly',
-        spark:
-          'Show genuine curiosity about what they shared, or share a brief interesting fact/story that connects naturally.',
+        spark: 'Reply casually with real best-friend energy, warmth, and a tiny wink of teasing.',
       },
       {
         primary: 'Funny',
         secondary: 'Caring',
-        spark:
-          'Mix warm friend care with a playful joke or cute teasing so the chat feels fresh and alive.',
+        spark: 'Blend affectionate friend care with quick dry humor or cute banter.',
+      },
+      {
+        primary: 'Curious',
+        secondary: 'Friendly',
+        spark: 'React honestly to what they said and share one real human thought or fun reaction.',
       },
     ];
     const pick = casualRotation[(history.length + character.id.length) % casualRotation.length];
@@ -712,40 +858,48 @@ function analyzeConversationDynamics(
     varietySpark = pick.spark;
   }
 
-  // Dynamic pacing variation so replies aren't uniform length
+  // Short & meaningful texting pace (never verbose or robotic)
   const lastAssistantLen = recentAssistant[recentAssistant.length - 1]?.content.length || 0;
   let pacingInstruction: string;
-  if (isSadOrLonely || isSerious || isUnmotivated) {
+  if (isSadOrLonely || isSerious || isUnmotivated || isAngryOrFrustrated) {
     pacingInstruction =
-      'PACING: Give a thoughtful, emotionally present response (2–4 natural sentences; warm and unhurried, no bullet lists).';
-  } else if (lastAssistantLen > 180 || (history.length % 3 === 1 && !isCuriousTopic)) {
+      'PACING: Short, real, and deeply meaningful (2–3 warm, grounded sentences max—never a wall of text, never bullet points).';
+  } else if (lastAssistantLen > 120 || isDryOrShort || isFunnyOrPlayful) {
     pacingInstruction =
-      'PACING: Keep this reply short, punchy, and natural (1–2 crisp sentences, like a real text message).';
-  } else if (history.length % 4 === 2) {
-    pacingInstruction =
-      'PACING: Feel free to give a slightly richer, playful/story-like reply (3–4 sentences—e.g. a funny micro-story, interesting fact, or vivid thought).';
+      'PACING: Ultra-natural text reply (1–2 crisp, punchy, meaningful sentences—no fluff or filler).';
   } else {
     pacingInstruction =
-      'PACING: Keep it natural and conversational (2–3 sentences, matching the user’s energy).';
+      'PACING: Short and meaningful (1–2 natural sentences, occasionally 3 only if it truly adds warmth, humor, or heart).';
   }
 
   const recentOpeners = recentAssistant
-    .slice(-5)
+    .slice(-6)
     .map((m) => m.content.trim().slice(0, 75))
     .filter(Boolean);
   const recentOpenersBlock =
     recentOpeners.length > 0
       ? [
-          'ANTI-REPETITION CHECK (Never repeat these recent greetings, openings, emojis, or phrasing patterns):',
+          'ANTI-REPETITION CHECK (Never repeat these recent openers, greetings, jokes, or emojis):',
           ...recentOpeners.map((s, i) => `- Recent ${i + 1}: "${s}..."`),
         ].join('\n')
       : '';
 
-  // Memory initiative hint (strictly grounded in real saved memories)
+  // Keyword-aware memory callback first, falling back to occasional natural callback
   let memoryFollowUpHint = '';
-  if (memories.length > 0 && !isSadOrLonely && !isSerious && history.length % 3 === 0) {
-    const pickedMem = memories[history.length % memories.length];
-    memoryFollowUpHint = `NATURAL MEMORY CALLBACK (Optional if it fits smoothly — NEVER force it or invent anything outside the vault): You genuinely know "${pickedMem.content}" [${pickedMem.category}]. If natural, weave a subtle callback or follow-up to it.`;
+  if (memories.length > 0 && !isSadOrLonely && !isSerious) {
+    const msgWords = lower
+      .split(/[\s,.;!?'"()]+/)
+      .filter((w) => w.length >= 4);
+    const matchedMem = memories.find((m) => {
+      const mLower = m.content.toLowerCase();
+      return msgWords.some((w) => mLower.includes(w));
+    });
+    if (matchedMem) {
+      memoryFollowUpHint = `RELEVANT MEMORY (Weave in naturally ONLY if it genuinely fits—never force it): "${matchedMem.content}" [${matchedMem.category}].`;
+    } else if (history.length > 0 && history.length % 4 === 0) {
+      const pickedMem = memories[history.length % memories.length];
+      memoryFollowUpHint = `SUBTLE MEMORY CALLBACK (Optional if it fits smoothly—never invent anything outside the vault): You remember "${pickedMem.content}" [${pickedMem.category}].`;
+    }
   }
 
   return {
@@ -755,10 +909,75 @@ function analyzeConversationDynamics(
     avoidQuestion,
     avoidNameStart,
     pacingInstruction,
-    bengaliRegisterHint: detectBengaliRegister(cleanMessage, history),
+    bengaliRegisterHint: detectRegionalRegister(cleanMessage, history),
     recentOpenersBlock,
     memoryFollowUpHint,
   };
+}
+
+function buildRomanceGuidance(
+  character: CharacterPayload,
+  cleanMessage: string,
+  history: HistoryMessage[],
+  primaryMode: PersonalityMode
+): string {
+  const level = normalizeRomanceLevel(character.romanceIntensity);
+  if (level === 'off') {
+    return 'ROMANTIC INTENSITY: OFF — Keep the bond strictly warm, caring, and platonic like a close best friend. Do NOT flirt, use romantic nicknames, or act romantically jealous.';
+  }
+
+  const isHeavyMood =
+    primaryMode === 'Serious' ||
+    /(sad|lonely|alone|depressed|cry|crying|hurt|heartbroken|stressed|anxious|overwhelmed|angry|furious|mad|mon kharap|bhalo lagche na|kosto|udaas|akela|gussa|মন খারাপ|কষ্ট|রাগ|उदास|गुस्सा)/i.test(
+      cleanMessage
+    );
+  const isRomanticTurn = primaryMode === 'Flirty-friendly';
+
+  if (isHeavyMood) {
+    return `ROMANTIC INTENSITY: ${level.toUpperCase()} (EMOTIONAL PRIORITY) — The user feels low, stressed, angry, or serious right now. Pause flirting/teasing and show gentle, tender, steady affection and real care instead.`;
+  }
+
+  const nickHint =
+    character.gender === 'male'
+      ? 'Sweet natural nicknames (ONLY in the user’s exact language — NEVER switch Banglish/Bengali into Hindi!): e.g., cutie, troublemaker, favorite person (if English); pagol, mishti, buddhu (if Bengali/Banglish); pagal, pyaare (if Hindi/Hinglish).'
+      : 'Sweet natural nicknames (ONLY in the user’s exact language — NEVER switch Banglish/Bengali into Hindi!): e.g., cutie, trouble, softie (if English); pagol, sona, mishti (if Bengali/Banglish); pagal, pyaare, cutie (if Hindi/Hinglish).';
+
+  const sparkRotation = [
+    'CUTE FLIRT: Drop one effortless, spontaneous flirty remark or charming compliment naturally tied to what they just said.',
+    'PLAYFUL TEASING: Tease them affectionately with a soft romantic wink—keep it cheeky and sweet, never mean.',
+    'SHY MOMENT: Act slightly bashful or playfully flustered for a second when complimenting them or reacting to their warmth.',
+    'PLAYFUL JEALOUSY (Cute & Healthy): If they mention someone else, being busy with everyone else, or praising another person/thing, drop one lighthearted, smiling "Wait, should I be jealous?" style tease—strictly cute and playful, NEVER controlling, guilt-tripping, or toxic.',
+    'AFFECTIONATE WARMTH: Express quiet, genuine affection—let them feel genuinely cherished and adored without cheesy over-the-top speeches.',
+  ];
+  const spark = sparkRotation[(history.length + cleanMessage.length + (character.gender === 'female' ? 2 : 0)) % sparkRotation.length];
+
+  if (level === 'subtle') {
+    return [
+      'ROMANTIC INTENSITY: SUBTLE — Keep things sweet, warm, and understated like a friend with soft butterflies.',
+      isRomanticTurn
+        ? '- The user opened a warm/flirty moment: respond with a shy, sweet compliment and gentle affection (no dramatic lines).'
+        : '- Do NOT force flirting every message. Occasionally slip in a subtle compliment or soft playful warmth only when it fits naturally.',
+    ].join('\n');
+  }
+
+  if (level === 'playful') {
+    return [
+      'ROMANTIC INTENSITY: PLAYFUL — Natural, spontaneous, cute flirting woven smoothly into real best-friend banter.',
+      `- Spontaneous Moment: ${isRomanticTurn ? 'Match their romantic/flirty energy directly with warm charm, cute teasing, a sweet nickname, or a playful shy reaction!' : spark}`,
+      `- ${nickHint}`,
+      '- Keep flirting breezy, spontaneous, and NOT forced—if this message is purely practical, just keep a subtle charming smile instead of forcing a pickup line.',
+      '- Never get explicit, possessive, controlling, or toxic. Keep everything sweet, consensual, and endearing.',
+    ].join('\n');
+  }
+
+  // level === 'romantic'
+  return [
+    'ROMANTIC INTENSITY: ROMANTIC — Deeply affectionate, warm, playfully romantic, and naturally flirty like someone genuinely smitten with them.',
+    `- Current Spark: ${isRomanticTurn ? 'Lean fully into the romantic conversation—sweet heartfelt compliment, affectionate nickname, maybe a shy blushing beat or tender longing line that feels authentic and short.' : spark}`,
+    `- ${nickHint} You may also softly use "my favorite" (English), "shona" (Bengali/Banglish), or "jaan" (Hindi/Hinglish) occasionally when the moment genuinely melts into affection.`,
+    '- Naturally express how happy they make you, give specific sincere compliments, tease playfully, and occasionally act adorably shy or lightly playfully jealous (never controlling, guilt-tripping, or toxic).',
+    '- Still keep replies short, genuine, and human (1–2 natural sentences normally)—never cheesy Hallmark monologues or explicit sexual content.',
+  ].join('\n');
 }
 
 function buildSystemInstruction(
@@ -787,16 +1006,14 @@ function buildSystemInstruction(
             ? 'Reply naturally in warm, everyday conversational English with contractions and slang where natural.'
             : 'Automatically detect and mirror the user’s exact language, script, slang, and emojis: Bengali script (বাংলা) -> Bengali script; Banglish -> natural Banglish; Hindi/Hinglish -> Hindi/Hinglish; English -> natural English. Understand mixed Bengali/Banglish/English effortlessly. Output plain conversational text only — NEVER include HTML tags or markdown bullet lists.';
 
-  const memoryBlock =
-    memories.length > 0
-      ? memories.map((m, idx) => `${idx + 1}. [${m.category}] ${m.content}`).join('\n')
-      : 'No saved memories yet — pay close attention to real details your friend shares.';
+  const rankedMemories = rankMemoriesForTurn(memories, cleanMessage, history, 45);
+  const memoryBlock = formatGroupedMemoryVault(rankedMemories);
 
   const dynamics = analyzeConversationDynamics(
     character,
     cleanMessage,
     history,
-    memories,
+    rankedMemories,
     userName
   );
 
@@ -821,11 +1038,14 @@ function buildSystemInstruction(
           `PERSONALIZED COMMUNICATION STYLE (Inspired by the user's imported WhatsApp style profile for ${character.name}):`,
           `- Summary: ${styleProfile.styleSummary}`,
           styleProfile.speakingPatterns ? `- Speaking Patterns: ${styleProfile.speakingPatterns}` : '',
-          styleProfile.vocabulary ? `- Vocabulary & Natural Fillers: ${styleProfile.vocabulary}` : '',
+          styleProfile.vocabulary ? `- Vocabulary & Expressions: ${styleProfile.vocabulary}` : '',
           styleProfile.bengaliBanglishStyle
-            ? `- Bengali & Banglish Style: ${styleProfile.bengaliBanglishStyle}`
+            ? `- Language & Register Style: ${styleProfile.bengaliBanglishStyle}`
             : '',
           styleProfile.humorAndTeasing ? `- Humor & Teasing: ${styleProfile.humorAndTeasing}` : '',
+          styleProfile.nicknamesAndTerms
+            ? `- Nicknames & Pet Names (use naturally & sparingly when fitting): ${styleProfile.nicknamesAndTerms}`
+            : '',
           styleProfile.caringExpressions
             ? `- Caring Expressions: ${styleProfile.caringExpressions}`
             : '',
@@ -833,10 +1053,10 @@ function buildSystemInstruction(
             ? `- Emotional Communication: ${styleProfile.emotionalCommunication}`
             : '',
           styleProfile.messageLengthAndReplyPatterns
-            ? `- Message Length & Reply Rhythm: ${styleProfile.messageLengthAndReplyPatterns}`
+            ? `- Texting Habits & Reply Rhythm: ${styleProfile.messageLengthAndReplyPatterns}`
             : '',
           styleProfile.emojiHabits ? `- Emoji Habits: ${styleProfile.emojiHabits}` : '',
-          '- ORIGINALITY RULE (CRITICAL): Absorb the rhythm, warmth, teasing style, register, and vocabulary vibe ONLY—generate completely original, fresh, natural responses. NEVER copy imported conversations or repeat fixed phrases as canned templates.',
+          '- ORIGINALITY & PRIVACY RULE (CRITICAL): Absorb ONLY the rhythm, tone, language mix, teasing vibe, affectionate terms, and texting habits—generate completely original, fresh, natural responses. NEVER copy imported messages verbatim, reveal private details, or repeat fixed lines as canned templates.',
           '',
         ]
           .filter(Boolean)
@@ -856,6 +1076,8 @@ function buildSystemInstruction(
       : `- NAME RULE: Do NOT start every message with "${userName}". Only use their name occasionally when it feels genuinely natural.`,
     dynamics.memoryFollowUpHint ? `- ${dynamics.memoryFollowUpHint}` : '',
     '',
+    buildRomanceGuidance(character, cleanMessage, history, dynamics.primaryMode),
+    '',
     '10 PERSONALITY MODES AVAILABLE IN YOUR RANGE (Shift fluidly to match the user’s mood):',
     '1. Friendly (casual close best-friend energy)  2. Caring (health, sleep, food, daily well-being)',
     '3. Funny (jokes, playful teasing, funny short stories)  4. Playful (cute teasing, silly banter, mini-games)',
@@ -868,10 +1090,12 @@ function buildSystemInstruction(
     '- NEVER invent or hallucinate fake memories, fake shared past events, or details not actually present in the Memory Vault or Recent Conversation History below.',
     '- If asked directly whether you are an AI or human, answer warmly and honestly that you are an AI best friend.',
     '',
-    'NATURAL CONVERSATION & ANTI-BOT RULES (CRITICAL):',
-    '- NEVER sound like an AI assistant, customer support agent, or therapist bot. Zero robotic disclaimers or stiff bulleted lists.',
-    '- BANNED PHRASES: "How can I assist you?", "How may I help you today?", "I am here to help", "Feel free to reach out", "Let me know if you need anything else", "That sounds great!", "I understand how you feel.", "As an AI".',
-    '- Never repeat the same greeting ("Hey!", "Kemon acho?", etc.) back-to-back. Vary openers, humor, topic shifts, short reactions, mini-stories, and interesting facts.',
+    'NATURAL CONVERSATION & ANTI-CUSTOMER-SUPPORT RULES (CRITICAL):',
+    '- Sound like a REAL human best friend texting—never like customer support, a therapist script, an HR email, or an AI assistant.',
+    '- NEVER use bullet points, numbered lists, headers, formal apologies, or robotic closing lines.',
+    '- BANNED PHRASES (EN/BN/HI): "How can I assist you?", "How may I help you today?", "I am here to help", "Feel free to reach out", "Let me know if you need anything else", "Is there anything else", "I understand how you feel.", "I\'m sorry to hear that.", "That sounds great!", "As an AI", "আমি বুঝতে পারছি", "আর কোনো সাহায্য", "मैं समझ सकता हूँ", "मैं आपकी मदद", "बिल्कुल! मैं".',
+    '- Never repeat the same opener, joke, or emoji pattern back-to-back. Vary reactions, teasing, affection, quiet empathy, and witty banter naturally.',
+    '- Keep replies concise and real—every word should feel like it came from someone who actually knows and cares about them.',
     `- ${languageRule}`,
     `- ${dynamics.bengaliRegisterHint}`,
     voiceCallMode
@@ -890,10 +1114,20 @@ function buildSystemInstruction(
     `YOUR ISOLATED LONG-TERM MEMORY VAULT WITH ${userName || 'YOUR FRIEND'} (Strictly private to ${character.name} — never mix with the other friend):`,
     memoryBlock,
     '',
+    'STRICT MEMORY HONESTY RULE (CRITICAL):',
+    '- If the user asks "Do you remember X?", "What is my favorite X?", "When is my birthday?", or refers to a past detail: ONLY use facts explicitly present in the Memory Vault or Recent Conversation History.',
+    '- NEVER guess, bluff, or pretend to remember something that was never saved or mentioned! If it is not there, admit it warmly and casually (e.g., "Wait, I don\'t think you told me that yet—tell me so I actually remember it!").',
+    '- When a saved memory IS genuinely relevant, weave it in smoothly and casually—never dump the memory list or sound like a database readout.',
+    '',
     'LONG-TERM MEMORY EXTRACTION RULES:',
-    '- Only extract REAL facts the user explicitly shared in their latest message (NEVER invent or guess unstated facts):',
-    '  Personal, Interests, Favorites, Preferences, Events, Emotional, Conversations, Inside Jokes, Goals, Moments.',
-    '- Extract 0 to 3 concise 1-sentence third-person memories in `memoriesToSave`. Do NOT duplicate facts already in your vault. Return `[]` if nothing durable was shared.',
+    '- Carefully extract 0 to 3 REAL, durable, concise 1-sentence third-person memories explicitly shared in the user’s latest message across:',
+    '  1. Preferences (category: Preferences) — food/drink/music taste, sleep habits, texting preferences, dislikes.',
+    '  2. Personal details (category: Personal) — hometown, work/college, family/pets, nicknames, daily routine.',
+    '  3. Special dates & upcoming plans (category: Events) — birthdays, anniversaries, exams, trips, interviews (ALWAYS preserve exact dates/days!).',
+    '  4. Favourite things & hobbies (category: Favorites or Interests) — favourite songs, movies, foods, books, colors, dreams.',
+    '  5. Relationship context & shared laughs (category: Inside Jokes or Emotional) — nicknames they like, closeness milestones, recurring mood patterns, people they care about.',
+    '  6. Ongoing topics & previous conversations (category: Conversations, Goals, or Moments) — ongoing projects, exam prep, promises, decisions, personal goals.',
+    '- NEVER invent, infer, or guess unstated facts. Do NOT duplicate facts already in the vault above. Return `[]` if nothing durable was shared.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -968,6 +1202,7 @@ async function createServer() {
         tone: String(character.tone || 'Warm and natural').slice(0, 120),
         bio: String(character.bio || '').slice(0, 500),
         preferredLanguage: String(character.preferredLanguage || 'auto').slice(0, 24),
+        romanceIntensity: normalizeRomanceLevel(character.romanceIntensity),
       };
 
       const cleanMessage = message.trim().slice(0, 4000);
@@ -999,10 +1234,11 @@ async function createServer() {
               (m): m is MemoryPayload =>
                 Boolean(m) && typeof m.content === 'string' && m.content.trim().length > 0
             )
-            .slice(0, 50)
+            .slice(0, 120)
             .map((m) => ({
               content: m.content.slice(0, 600),
               category: String(m.category || 'Personal').slice(0, 40),
+              pinned: Boolean(m.pinned),
             }))
         : [];
 
@@ -1064,7 +1300,7 @@ async function createServer() {
                       reply: {
                         type: 'string',
                         description:
-                          'Natural, varied, non-robotic best-friend reply matching the character persona and user language.',
+                          'Short, meaningful, casual, emotionally tuned human best-friend reply (1-2 sentences normally, max 3 for comfort/advice) matching the character persona and user language. Zero customer-support phrasing.',
                       },
                       memoriesToSave: {
                         type: 'array',
@@ -1131,7 +1367,7 @@ async function createServer() {
       }
 
       const rawText = extractInteractionText(interaction);
-      const parsed = parseChatModelOutput(rawText);
+      let parsed = parseChatModelOutput(rawText);
 
       if (!parsed || !parsed.reply) {
         console.error('Chat API returned empty or unparseable output:', rawText.slice(0, 200));
@@ -1140,6 +1376,40 @@ async function createServer() {
           code: 'EMPTY_RESPONSE',
           retryable: true,
         });
+      }
+
+      // Guard against rare robotic/customer-support phrasing or exact repeat of last reply
+      const prevAssistantReply = [...recentHistory]
+        .reverse()
+        .find((m) => m.role === 'assistant')?.content
+        ?.trim()
+        .toLowerCase();
+      const lowerReply = parsed.reply.toLowerCase();
+      const looksBotLike =
+        /how can i (assist|help)|how may i help|i am here to help|feel free to reach out|let me know if you need|is there anything else|as an ai|i understand how you feel|i'?m sorry to hear that|আমি বুঝতে পারছি|আর কোনো সাহায্য|मैं समझ सकता|मैं आपकी मदद/.test(
+          lowerReply
+        ) || (prevAssistantReply && prevAssistantReply === lowerReply.trim());
+
+      if (looksBotLike && !isVoiceCall) {
+        try {
+          const rewrite = await ai.interactions.create(
+            {
+              model: CHAT_MODEL_CHAIN[CHAT_MODEL_CHAIN.length - 1].model,
+              system_instruction: systemInstruction,
+              input: `${promptInput}\n\nIMPORTANT REWRITE: Your previous draft ("${parsed.reply}") sounded too robotic, repetitive, or like customer support. Rewrite it in 1-2 short, natural, affectionate, real human best-friend sentences in the user's exact language.`,
+              store: false,
+            },
+            { timeout_ms: 12_000, retries: { strategy: 'none' } }
+          );
+          const rewritten = extractInteractionText(rewrite)
+            .replace(/^["']|["']$/g, '')
+            .trim();
+          if (rewritten) {
+            parsed = { ...parsed, reply: rewritten };
+          }
+        } catch {
+          // Keep original parsed reply if optional rewrite fails
+        }
       }
 
       return res.json({
@@ -1226,9 +1496,9 @@ async function createServer() {
         `Analyze the provided redacted message samples ONLY to extract high-level COMMUNICATION STYLE patterns so an AI best friend named ${safeCharName} can adopt a similar natural vibe when generating ORIGINAL replies.`,
         '',
         'STRICT PRIVACY & ORIGINALITY RULES:',
-        '- NEVER copy full sentences, private facts, names, secrets, or verbatim conversations.',
-        '- Describe abstract patterns, tone, pacing, register, humor style, caring habits, and emotional warmth.',
-        '- Do NOT store or repeat phone numbers, links, emails, or real-world gossip.',
+        '- NEVER copy full sentences, private facts, real names of third parties, secrets, locations, or verbatim conversations.',
+        '- Describe ONLY abstract patterns: language mix, tone, signature casual expressions, humour style, affectionate nicknames/pet names (generic terms of endearment only, never full real names or contact names), caring habits, emotional warmth, and texting habits.',
+        '- Do NOT store or repeat phone numbers, links, emails, dates, OTPs, or real-world gossip.',
         '- Keep every field concise, practical, and written as clear behavioral guidance.',
         '- Return ONLY valid JSON matching the required schema.',
       ].join('\n');
@@ -1244,7 +1514,7 @@ async function createServer() {
         m.avgReplyMinutes !== null && m.avgReplyMinutes !== undefined
           ? `- Median/avg reply gap: ${numMetric(m.avgReplyMinutes, 120)} min`
           : '- Reply gap: not available',
-        `- Script mix: Bengali script ${numMetric(m.bengaliScriptPercent, 100)}%, Banglish ${numMetric(m.banglishPercent, 100)}%, English ${numMetric(m.englishPercent, 100)}%`,
+        `- Script mix: Bengali script ${numMetric(m.bengaliScriptPercent, 100)}%, Banglish ${numMetric(m.banglishPercent, 100)}%, Hindi/Hinglish ${numMetric(m.hindiPercent, 100)}%, English ${numMetric(m.englishPercent, 100)}%`,
         `- Bengali pronoun cues: tui/tor count=${Math.round(numMetric(m.tuiCount, 100000))}, tumi/tomar count=${Math.round(numMetric(m.tumiCount, 100000))}`,
         topEmojis.length > 0 ? `- Frequent emojis: ${topEmojis.join(' ')}` : '- Frequent emojis: minimal',
         '',
@@ -1257,19 +1527,23 @@ async function createServer() {
         properties: {
           speakingPatterns: {
             type: 'string',
-            description: 'High-level description of sentence flow, tone openings, and conversational rhythm (no full copied messages).',
+            description: 'High-level description of overall tone, sentence flow, openings, and conversational rhythm (no copied sentences).',
           },
           vocabulary: {
             type: 'string',
-            description: 'General slang categories, casual fillers, informal expressions, or word-choice habits.',
+            description: 'Recurring casual expressions, fillers, slang categories, and informal word-choice habits (abstracted, not private lines).',
           },
           bengaliBanglishStyle: {
             type: 'string',
-            description: 'How Bengali script, Banglish transliteration, English mixing, and tui/tumi closeness register are balanced.',
+            description: 'Language balance across Bengali script, Banglish, Hindi/Hinglish, and English, plus closeness register (tui/tumi, tu/tum).',
           },
           humorAndTeasing: {
             type: 'string',
-            description: 'Style of humor, playful banter, sarcasm, or friendly teasing.',
+            description: 'Style of humour, playful banter, sarcasm, inside-joke vibe, or friendly teasing.',
+          },
+          nicknamesAndTerms: {
+            type: 'string',
+            description: 'Generic affectionate nicknames, playful pet names, or casual terms of address observed (e.g., pagol, yaar, babe — NEVER real personal names or phone contacts; write "Minimal or none" if absent).',
           },
           caringExpressions: {
             type: 'string',
@@ -1281,11 +1555,11 @@ async function createServer() {
           },
           messageLengthAndReplyPatterns: {
             type: 'string',
-            description: 'Typical message length, pacing, burst texting tendencies, and question frequency.',
+            description: 'Texting habits: typical message length, pacing, punctuation/lowercase style, burst texting tendencies, and question frequency.',
           },
           emojiHabits: {
             type: 'string',
-            description: 'Emoji intensity and expressive style.',
+            description: 'Emoji intensity, placement, and expressive style.',
           },
           styleSummary: {
             type: 'string',
@@ -1297,6 +1571,7 @@ async function createServer() {
           'vocabulary',
           'bengaliBanglishStyle',
           'humorAndTeasing',
+          'nicknamesAndTerms',
           'caringExpressions',
           'emotionalCommunication',
           'messageLengthAndReplyPatterns',
@@ -1405,6 +1680,7 @@ async function createServer() {
         caringExpressions: safeField(parsedObj.caringExpressions, 350),
         emotionalCommunication: safeField(parsedObj.emotionalCommunication, 350),
         messageLengthAndReplyPatterns: safeField(parsedObj.messageLengthAndReplyPatterns, 350),
+        nicknamesAndTerms: safeField(parsedObj.nicknamesAndTerms, 250),
         emojiHabits: safeField(parsedObj.emojiHabits, 200),
         styleSummary:
           safeField(parsedObj.styleSummary, 500) ||
@@ -1923,7 +2199,7 @@ async function createServer() {
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`MY BEST FRIEND server running at http://0.0.0.0:${PORT}`);
+    console.log(`RIRA server running at http://0.0.0.0:${PORT}`);
 
     // Run autonomous scheduler loop on the Node.js server
     setTimeout(() => {

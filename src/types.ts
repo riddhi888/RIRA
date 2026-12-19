@@ -18,6 +18,19 @@ export type MemoryCategory =
 
 export type NavTab = 'home' | 'chats' | 'voice' | 'memories' | 'settings';
 
+export type RomanceIntensity = 'off' | 'subtle' | 'playful' | 'romantic';
+
+export const ROMANCE_INTENSITY_OPTIONS: Array<{
+  value: RomanceIntensity;
+  label: string;
+  description: string;
+}> = [
+  { value: 'off', label: 'Off', description: 'Strictly platonic best friends' },
+  { value: 'subtle', label: 'Subtle', description: 'Warm compliments & soft hints' },
+  { value: 'playful', label: 'Playful', description: 'Cute teasing, shy moments & flirting' },
+  { value: 'romantic', label: 'Romantic', description: 'Sweet nicknames, affection & playful jealousy' },
+];
+
 export interface CharacterProfile {
   id: CharacterId;
   name: string;
@@ -27,6 +40,7 @@ export interface CharacterProfile {
   tone: string;
   bio: string;
   preferredLanguage: PreferredLanguage;
+  romanceIntensity?: RomanceIntensity;
   photoDataUrl: string | null;
   updatedAt: number;
 }
@@ -210,6 +224,7 @@ export const STYLE_FIELD_LIMITS = {
   EMOTIONAL_COMM_MAX: 350,
   LENGTH_REPLY_MAX: 350,
   EMOJI_HABITS_MAX: 200,
+  NICKNAMES_TERMS_MAX: 250,
   STYLE_SUMMARY_MAX: 500,
 } as const;
 
@@ -228,6 +243,7 @@ export interface WhatsAppStyleProfile {
   emotionalCommunication: string;
   messageLengthAndReplyPatterns: string;
   emojiHabits: string;
+  nicknamesAndTerms?: string;
   styleSummary: string;
   importedAt: number;
   updatedAt: number;

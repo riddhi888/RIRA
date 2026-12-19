@@ -3,9 +3,11 @@ import { Camera, MessageSquareHeart, Trash2, Upload, X } from 'lucide-react';
 import {
   FIELD_LIMITS,
   LANGUAGE_OPTIONS,
+  ROMANCE_INTENSITY_OPTIONS,
   type CharacterId,
   type CharacterProfile,
   type PreferredLanguage,
+  type RomanceIntensity,
   type WhatsAppStyleProfile,
 } from '../types';
 import { compressUploadedPhoto } from '../storage';
@@ -39,6 +41,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const [bio, setBio] = useState(character.bio);
   const [preferredLanguage, setPreferredLanguage] = useState<PreferredLanguage>(
     character.preferredLanguage
+  );
+  const [romanceIntensity, setRomanceIntensity] = useState<RomanceIntensity>(
+    character.romanceIntensity ?? 'playful'
   );
   const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(character.photoDataUrl);
   const [saving, setSaving] = useState(false);
@@ -75,6 +80,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         tone: tone.trim().slice(0, FIELD_LIMITS.TONE_MAX) || character.tone,
         bio: bio.trim().slice(0, FIELD_LIMITS.BIO_MAX),
         preferredLanguage,
+        romanceIntensity,
         photoDataUrl,
         updatedAt: Date.now(),
       });
@@ -276,6 +282,39 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#C4B5FD]">
+                Romantic &amp; Flirting Intensity
+              </span>
+              <span className="text-[11px] font-medium text-[#E879F9] capitalize">
+                {romanceIntensity}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              {ROMANCE_INTENSITY_OPTIONS.map((opt) => {
+                const selected = romanceIntensity === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setRomanceIntensity(opt.value)}
+                    className={`min-h-[40px] px-2 rounded-xl border text-xs font-semibold transition-all ${
+                      selected
+                        ? 'border-[#C084FC] bg-[#24073E] text-white shadow-[0_0_12px_rgba(192,132,252,0.28)]'
+                        : 'border-[#A855F7]/25 bg-[#050505] text-[#A998C9] hover:border-[#A855F7]/55 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-[#A998C9]">
+              {ROMANCE_INTENSITY_OPTIONS.find((o) => o.value === romanceIntensity)?.description}
+            </p>
           </div>
 
           <label className="block">

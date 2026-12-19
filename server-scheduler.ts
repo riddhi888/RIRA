@@ -39,6 +39,8 @@ export type SmartFriendshipState =
   | 'busy_deferred'
   | 'recent_chat';
 
+export type RomanceIntensity = 'off' | 'subtle' | 'playful' | 'romantic';
+
 export interface CharacterSnapshot {
   id: CharacterSlot;
   name: string;
@@ -47,6 +49,7 @@ export interface CharacterSnapshot {
   tone: string;
   bio: string;
   preferredLanguage: string;
+  romanceIntensity?: RomanceIntensity;
 }
 
 export interface HistorySnapshot {
@@ -58,6 +61,7 @@ export interface HistorySnapshot {
 export interface MemorySnapshot {
   content: string;
   category: string;
+  pinned?: boolean;
 }
 
 export interface StyleProfileSnapshot {
@@ -73,6 +77,7 @@ export interface StyleProfileSnapshot {
   caringExpressions: string;
   emotionalCommunication: string;
   messageLengthAndReplyPatterns: string;
+  nicknamesAndTerms?: string;
   emojiHabits: string;
   styleSummary: string;
   importedAt: number;
@@ -298,7 +303,7 @@ function ensureStore(): SchedulerStoreFile {
 }
 
 function configureWebPush(keys: { publicKey: string; privateKey: string }) {
-  const contact = process.env.VAPID_SUBJECT || 'mailto:support@mybestfriend.local';
+  const contact = process.env.VAPID_SUBJECT || 'mailto:support@rira.local';
   webpush.setVapidDetails(contact, keys.publicKey, keys.privateKey);
 }
 
@@ -499,7 +504,31 @@ function buildProactiveSystemInstruction(
             ? 'Write naturally in warm, casual English.'
             : 'Match the user’s natural language across Bengali (বাংলা), Banglish, Hindi/Hinglish, and English. Feel free to mix warm Banglish or English casually if they use both.';
 
+  const romanceLevel: RomanceIntensity =
+    char.romanceIntensity === 'off' ||
+    char.romanceIntensity === 'subtle' ||
+    char.romanceIntensity === 'playful' ||
+    char.romanceIntensity === 'romantic'
+      ? char.romanceIntensity
+      : 'playful';
+
   const hasMemoriesOrTopics = memories.length > 0 || recentChat.length > 0;
+  const romanticAngles =
+    romanceLevel === 'romantic'
+      ? [
+          'CUTE ROMANTIC MESSAGE: Send a short, genuinely affectionate, heart-melting note—a sweet compliment, cute nickname, or spontaneous "just smiled thinking of you" energy (never cheesy essays or fake physical claims).',
+          'PLAYFUL FLIRT / SHY TEASE: Start a cute, lightly flirty or shy teasing moment—warm, charming, respectful, and smiling.',
+        ]
+      : romanceLevel === 'playful'
+        ? [
+            'SPONTANEOUS CUTE FLIRT: Drop a light, charming, playfully flirty check-in or cute teasing compliment (natural, breezy, never forced).',
+          ]
+        : romanceLevel === 'subtle'
+          ? [
+              'SUBTLE SWEET COMPLIMENT: Slip a soft, understated warm compliment or gentle affectionate thought into a casual check-in.',
+            ]
+          : [];
+
   const initiativeAngles = [
     'MOOD & EMOTIONAL CHECK-IN: Ask gently and warmly how their mood, energy, or headspace is right now—sound like a caring best friend noticing them, never a survey.',
     'FOOD & HYDRATION CHECK: Naturally check if they have eaten properly or had enough water this hour—keep it cozy, brief, and caring.',
@@ -508,6 +537,7 @@ function buildProactiveSystemInstruction(
     'CLEAN JOKE OR PLAYFUL TEASE: Share a genuinely funny, fresh, respectful short joke, witty pun, or cute lighthearted tease that fits your persona.',
     'SHORT MICRO-STORY: Tell a charming, original 1–2 sentence tiny imaginative or funny thought/observation (never claim it happened to you physically in the real world).',
     'INTERESTING TOPIC / FUN FACT: Drop one genuinely surprising fact or cool random topic (music, science, movies, space, everyday psychology) to spark curiosity.',
+    ...romanticAngles,
     ...(hasMemoriesOrTopics
       ? [
           'MEMORY / PREVIOUS CONVERSATION CALLBACK (ONLY using real facts in the memories or recent chat below—NEVER invent anything): Follow up naturally on something real they talked about earlier.',
@@ -516,7 +546,7 @@ function buildProactiveSystemInstruction(
   ];
   const chosenInitiative =
     smartState === 'thoughtful_support'
-      ? 'THOUGHTFUL SUPPORT MODE (USER FELT LOW, SAD, STRESSED, OR TIRED RECENTLY): Check on them extra gently and warmly—no loud jokes or pushy teasing. Show quiet care, ask softly how their heart/head is doing (or if they got a little rest/food), and remind them there is zero pressure to reply fast.'
+      ? 'THOUGHTFUL SUPPORT MODE (USER FELT LOW, SAD, STRESSED, OR TIRED RECENTLY): Check on them extra gently and warmly—no loud jokes, teasing, or forced flirting. Show quiet tender care, ask softly how their heart/head is doing (or if they got a little rest/food), and remind them there is zero pressure to reply fast.'
       : initiativeAngles[
           (recentProactive.length + recentChat.length + (characterId === 'female' ? 3 : 0)) %
             initiativeAngles.length
@@ -540,13 +570,38 @@ function buildProactiveSystemInstruction(
       ? `You are ${char.name}, the user's grounded, witty, caring, loyal, playful MALE AI best friend (casual bro/best-mate vibe, natural dry humor, steady warmth).`
       : `You are ${char.name}, the user's warm, expressive, sweet, witty, emotionally intuitive FEMALE AI best friend (cozy, affectionate, playful teasing, gentle care).`;
 
-  const memoryBlock =
-    memories.length > 0
-      ? memories
-          .slice(0, 20)
-          .map((m, idx) => `${idx + 1}. [${m.category}] ${m.content}`)
-          .join('\n')
-      : 'No saved memories yet.';
+  const formatSchedulerMemories = (items: MemorySnapshot[]): string => {
+    if (items.length === 0) return 'No saved memories yet — NEVER invent fake past events or preferences.';
+    const prioritized = [...items]
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+      .slice(0, 32);
+    const groups: Array<{ label: string; cats: string[] }> = [
+      { label: 'Personal & Preferences', cats: ['Personal', 'Preferences'] },
+      { label: 'Favourites & Interests', cats: ['Favorites', 'Interests'] },
+      { label: 'Special Dates & Events', cats: ['Events'] },
+      { label: 'Relationship & Inside Jokes', cats: ['Emotional', 'Inside Jokes'] },
+      { label: 'Ongoing Topics & Past Moments', cats: ['Conversations', 'Goals', 'Moments'] },
+    ];
+    const used = new Set<number>();
+    const out: string[] = [];
+    for (const g of groups) {
+      const lines: string[] = [];
+      prioritized.forEach((m, idx) => {
+        if (!used.has(idx) && g.cats.includes(m.category)) {
+          used.add(idx);
+          lines.push(`- ${m.pinned ? '[Pinned] ' : ''}${m.content}`);
+        }
+      });
+      if (lines.length > 0) out.push(`${g.label}:\n${lines.join('\n')}`);
+    }
+    const rest = prioritized
+      .filter((_m, idx) => !used.has(idx))
+      .map((m) => `- [${m.category}] ${m.content}`);
+    if (rest.length > 0) out.push(`Other Notes:\n${rest.join('\n')}`);
+    return out.join('\n');
+  };
+
+  const memoryBlock = formatSchedulerMemories(memories);
 
   const recentAssistantLines = [
     ...recentProactive.slice(-16),
@@ -566,11 +621,14 @@ function buildProactiveSystemInstruction(
             ? `- Bengali/Banglish Style: ${styleProfile.bengaliBanglishStyle}`
             : '',
           styleProfile.humorAndTeasing ? `- Humor & Teasing: ${styleProfile.humorAndTeasing}` : '',
+          styleProfile.nicknamesAndTerms
+            ? `- Nicknames & Pet Names (sparingly): ${styleProfile.nicknamesAndTerms}`
+            : '',
           styleProfile.caringExpressions
             ? `- Caring Expressions: ${styleProfile.caringExpressions}`
             : '',
           styleProfile.messageLengthAndReplyPatterns
-            ? `- Message Length & Rhythm: ${styleProfile.messageLengthAndReplyPatterns}`
+            ? `- Texting Habits & Rhythm: ${styleProfile.messageLengthAndReplyPatterns}`
             : '',
           styleProfile.emojiHabits ? `- Emoji Vibe: ${styleProfile.emojiHabits}` : '',
         ]
@@ -901,6 +959,13 @@ export function registerClientSchedule(payload: {
       tone: String(raw?.tone || 'Warm and natural').slice(0, 120),
       bio: String(raw?.bio || '').slice(0, 500),
       preferredLanguage: String(raw?.preferredLanguage || 'auto').slice(0, 24),
+      romanceIntensity:
+        raw?.romanceIntensity === 'off' ||
+        raw?.romanceIntensity === 'subtle' ||
+        raw?.romanceIntensity === 'playful' ||
+        raw?.romanceIntensity === 'romantic'
+          ? raw.romanceIntensity
+          : 'playful',
     };
   };
 
@@ -933,6 +998,7 @@ export function registerClientSchedule(payload: {
       .map((m) => ({
         content: m.content.slice(0, 600),
         category: String(m.category || 'Personal').slice(0, 40),
+        pinned: Boolean(m.pinned),
       }));
   };
 
@@ -956,6 +1022,7 @@ export function registerClientSchedule(payload: {
       caringExpressions: String(raw.caringExpressions || '').slice(0, 350),
       emotionalCommunication: String(raw.emotionalCommunication || '').slice(0, 350),
       messageLengthAndReplyPatterns: String(raw.messageLengthAndReplyPatterns || '').slice(0, 350),
+      nicknamesAndTerms: String(raw.nicknamesAndTerms || '').slice(0, 250),
       emojiHabits: String(raw.emojiHabits || '').slice(0, 200),
       styleSummary: summary,
       importedAt: Math.max(1, Number(raw.importedAt) || nowMs),

@@ -188,6 +188,7 @@ export default function App() {
           nextChars[cid] = {
             ...nextChars[cid],
             ...cloudChar,
+            romanceIntensity: nextChars[cid].romanceIntensity ?? 'playful',
             photoDataUrl: nextChars[cid].photoDataUrl,
           };
           saveLocalCharacter(nextChars[cid]);
@@ -336,6 +337,7 @@ export default function App() {
                 tone: characters.male.tone,
                 bio: characters.male.bio,
                 preferredLanguage: characters.male.preferredLanguage,
+                romanceIntensity: characters.male.romanceIntensity ?? 'playful',
               },
               female: {
                 id: characters.female.id,
@@ -345,6 +347,7 @@ export default function App() {
                 tone: characters.female.tone,
                 bio: characters.female.bio,
                 preferredLanguage: characters.female.preferredLanguage,
+                romanceIntensity: characters.female.romanceIntensity ?? 'playful',
               },
             },
             histories: {
@@ -360,14 +363,22 @@ export default function App() {
               })),
             },
             memories: {
-              male: (memoriesByChar.male || []).slice(0, 25).map((m) => ({
-                content: m.content,
-                category: m.category,
-              })),
-              female: (memoriesByChar.female || []).slice(0, 25).map((m) => ({
-                content: m.content,
-                category: m.category,
-              })),
+              male: [...(memoriesByChar.male || [])]
+                .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
+                .slice(0, 40)
+                .map((m) => ({
+                  content: m.content,
+                  category: m.category,
+                  pinned: Boolean(m.pinned),
+                })),
+              female: [...(memoriesByChar.female || [])]
+                .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
+                .slice(0, 40)
+                .map((m) => ({
+                  content: m.content,
+                  category: m.category,
+                  pinned: Boolean(m.pinned),
+                })),
             },
             styleProfiles: {
               male: styleProfilesByChar.male ?? null,
@@ -648,6 +659,35 @@ export default function App() {
     }
   };
 
+  const isDuplicateMemoryText = (candidate: string, existingTexts: string[]): boolean => {
+    const normalize = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const normCand = normalize(candidate);
+    if (!normCand) return true;
+    const candTokens = new Set(normCand.split(' ').filter((w) => w.length > 2));
+    for (const prev of existingTexts) {
+      const normPrev = normalize(prev);
+      if (!normPrev) continue;
+      if (normCand === normPrev) return true;
+      const prevTokens = new Set(normPrev.split(' ').filter((w) => w.length > 2));
+      if (candTokens.size >= 4 && prevTokens.size >= 4) {
+        let overlap = 0;
+        for (const t of candTokens) {
+          if (prevTokens.has(t)) overlap += 1;
+        }
+        const union = candTokens.size + prevTokens.size - overlap;
+        if (union > 0 && overlap / union >= 0.72) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const handleAddMemoriesBatch = async (
     characterId: CharacterId,
     items: Array<{ content: string; category: MemoryCategory }>,
@@ -656,14 +696,13 @@ export default function App() {
     if (items.length === 0) return;
     const now = Date.now();
     const existing = memoriesByCharRef.current[characterId] || [];
-    const seen = new Set(existing.map((m) => m.content.trim().toLowerCase()));
+    const seenTexts = existing.map((m) => m.content);
     const additions: MemoryItem[] = [];
 
     items.forEach((raw, index) => {
       const clean = raw.content.trim();
-      const key = clean.toLowerCase();
-      if (!clean || seen.has(key)) return;
-      seen.add(key);
+      if (!clean || isDuplicateMemoryText(clean, seenTexts)) return;
+      seenTexts.push(clean);
       additions.push({
         id: generateSafeId(`mem${index}`),
         characterId,
@@ -847,6 +886,7 @@ export default function App() {
             tone: targetChar.tone,
             bio: targetChar.bio,
             preferredLanguage: targetChar.preferredLanguage,
+            romanceIntensity: targetChar.romanceIntensity ?? 'playful',
           },
           history: historyBeforeMessage
             .filter((m) => m.status !== 'failed' && m.content.trim().length > 0)
@@ -857,10 +897,14 @@ export default function App() {
               timestamp: m.timestamp,
             })),
           message: userMsg.content,
-          memories: charMemories.slice(0, 50).map((m) => ({
-            content: m.content,
-            category: m.category,
-          })),
+          memories: [...charMemories]
+            .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
+            .slice(0, 120)
+            .map((m) => ({
+              content: m.content,
+              category: m.category,
+              pinned: Boolean(m.pinned),
+            })),
           userName: currentSettings.userName,
           preferredLanguage: currentSettings.preferredLanguage,
           styleProfile: styleProfilesRef.current[targetId]?.enabled
@@ -1063,7 +1107,7 @@ export default function App() {
               referrerPolicy="no-referrer"
               className="w-8 h-8 rounded-xl object-cover border border-[#A855F7]/40 shadow-[0_0_14px_rgba(168,85,247,0.35)] shrink-0"
             />
-            <span>MY BEST FRIEND</span>
+            <span>RIRA</span>
           </button>
 
           <div className="flex items-center gap-2.5 shrink-0">

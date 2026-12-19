@@ -99,7 +99,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         />
         <div className="flex flex-col gap-1.5 min-w-0">
           <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white [text-wrap:balance] drop-shadow-[0_0_24px_rgba(168,85,247,0.35)]">
-            MY BEST FRIEND
+            RIRA
           </h1>
           <p className="text-sm sm:text-base text-[#C4B5FD] max-w-xl leading-relaxed">
             Two distinct companions with separate conversations, private memories, and natural fluency in Bengali, Banglish, Hindi, and English.

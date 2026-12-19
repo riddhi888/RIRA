@@ -90,10 +90,10 @@ self.addEventListener('push', (event) => {
   try {
     payload = event.data.json();
   } catch {
-    payload = { title: 'MY BEST FRIEND', body: event.data.text() };
+    payload = { title: 'RIRA', body: event.data.text() };
   }
 
-  const title = payload.title || 'MY BEST FRIEND';
+  const title = payload.title || 'RIRA';
   const body = payload.body || 'Sent you a message';
   const characterId = payload.data?.characterId || 'male';
 

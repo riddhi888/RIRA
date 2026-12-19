@@ -32,6 +32,7 @@ export interface WhatsAppLocalMetrics {
   avgReplyMinutes: number | null;
   bengaliScriptPercent: number;
   banglishPercent: number;
+  hindiPercent: number;
   englishPercent: number;
   tuiCount: number;
   tumiCount: number;
@@ -67,6 +68,12 @@ const EMOJI_RE =
 
 const BANGLISH_MARKER_RE =
   /\b(tui|tor|toke|tumi|tomar|tomake|ami|amar|amake|korchis|korcho|achis|acho|bolchis|bolcho|kemon|bhalo|valo|emon|koto|ekhon|ekta|onek|khub|khabo|khai|ghum|mon|kharap|chilo|hobe|hoyeche|hoye|lagche|parchi|parbo|ki|re|na|ta|toh|arey|oi|chol|ajke|kal|sotti|pagol|faltu|darun|sundor|kotha|bujhli|bujhecho|jash|jacchi|ashbo)\b/gi;
+
+const HINGLISH_MARKER_RE =
+  /\b(yaar|bhai|arre|kya|kaise|kaisi|kar raha|kar rahi|bata|sun|chal|accha|bahut|thoda|zyada|mast|pyaar|pyar|tera|teri|tujhe|mera|meri|mujhe|nahi|hun|hoon|hain|acha|khana|neend|gussa|pagal|mazaak|dost|baat)\b/gi;
+
+const NICKNAME_MARKER_RE =
+  /\b(pagol|pagal|pagli|mishti|shona|sona|jaan|jaanu|baby|babe|cutie|buddhu|dost|yaar|bhai|bro|bestie|sweetie|darling|trouble|troublemaker|pookie|softie|laddu|pyaare)\b|পাগল|সোনা|মিষ্টি|जान|पगले|पगली/i;
 
 const TUI_RE =
   /\b(tui|tor|toke|korchis|achis|bolchis|gelis|khelis|parbi|korbi|bujhli|ashbi|khabi)\b|(তুই|তোর|তোকে|করছিস|আছিস|বলছিস|পারবি|করবি)/gi;
@@ -278,6 +285,7 @@ export function computeSpeakerMetrics(
       avgReplyMinutes: null,
       bengaliScriptPercent: 0,
       banglishPercent: 0,
+      hindiPercent: 0,
       englishPercent: 0,
       tuiCount: 0,
       tumiCount: 0,
@@ -292,6 +300,7 @@ export function computeSpeakerMetrics(
   let questionCount = 0;
   let bengaliScriptCount = 0;
   let banglishCount = 0;
+  let hindiCount = 0;
   let englishCount = 0;
   let tuiCount = 0;
   let tumiCount = 0;
@@ -306,11 +315,16 @@ export function computeSpeakerMetrics(
     if (m.content.includes('?')) questionCount += 1;
 
     const hasBengaliScript = /[\u0980-\u09FF]/.test(m.content);
+    const hasDevanagari = /[\u0900-\u097F]/.test(m.content);
     const hasBanglish = BANGLISH_MARKER_RE.test(m.content);
     BANGLISH_MARKER_RE.lastIndex = 0;
+    const hasHinglish = HINGLISH_MARKER_RE.test(m.content);
+    HINGLISH_MARKER_RE.lastIndex = 0;
 
     if (hasBengaliScript) bengaliScriptCount += 1;
+    else if (hasDevanagari) hindiCount += 1;
     else if (hasBanglish) banglishCount += 1;
+    else if (hasHinglish) hindiCount += 1;
     else englishCount += 1;
 
     tuiCount += (m.content.match(TUI_RE) || []).length;
@@ -352,6 +366,7 @@ export function computeSpeakerMetrics(
     avgReplyMinutes,
     bengaliScriptPercent: Math.round((bengaliScriptCount / count) * 100),
     banglishPercent: Math.round((banglishCount / count) * 100),
+    hindiPercent: Math.round((hindiCount / count) * 100),
     englishPercent: Math.round((englishCount / count) * 100),
     tuiCount,
     tumiCount,
@@ -376,23 +391,30 @@ export function buildRedactedStyleSamples(
 
   const buckets = {
     humor: [] as string[],
+    nicknames: [] as string[],
     caring: [] as string[],
     emotional: [] as string[],
     bengaliOrBanglish: [] as string[],
+    hindiOrHinglish: [] as string[],
     longer: [] as string[],
     general: [] as string[],
   };
 
   for (const text of speakerMsgs) {
-    if (/(haha|hehe|lol|lmao|pagol|faltu|joke|funny|masti|😂|🤣|😜|😝|মজা|হাসি)/i.test(text)) {
+    if (NICKNAME_MARKER_RE.test(text)) {
+      buckets.nicknames.push(text);
+    } else if (/(haha|hehe|lol|lmao|pagol|faltu|joke|funny|masti|mazaak|😂|🤣|😜|😝|মজা|হাসি|मज़ाक)/i.test(text)) {
       buckets.humor.push(text);
-    } else if (/(eat|ate|food|sleep|slept|rest|care|safe|ghum|khabar|khai|osustho|bhalo thak|খেয়েছ|ঘুম|ভালো থেকো)/i.test(text)) {
+    } else if (/(eat|ate|food|sleep|slept|rest|care|safe|ghum|khabar|khai|osustho|bhalo thak|khana|neend|খেয়েছ|ঘুম|ভালো থেকো|खाना|नींद)/i.test(text)) {
       buckets.caring.push(text);
-    } else if (/(miss|sad|lonely|sorry|hurt|love|proud|feel|heart|mon kharap|kosto|ekla|bhalobashi|❤️|🥺|🫂|😢|মন খারাপ|কষ্ট)/i.test(text)) {
+    } else if (/(miss|sad|lonely|sorry|hurt|love|proud|feel|heart|mon kharap|kosto|ekla|bhalobashi|pyaar|yaad|❤️|🥺|🫂|😢|মন খারাপ|কষ্ট|प्यार)/i.test(text)) {
       buckets.emotional.push(text);
     } else if (/[\u0980-\u09FF]/.test(text) || BANGLISH_MARKER_RE.test(text)) {
       BANGLISH_MARKER_RE.lastIndex = 0;
       buckets.bengaliOrBanglish.push(text);
+    } else if (/[\u0900-\u097F]/.test(text) || HINGLISH_MARKER_RE.test(text)) {
+      HINGLISH_MARKER_RE.lastIndex = 0;
+      buckets.hindiOrHinglish.push(text);
     } else if (countWords(text) >= 14) {
       buckets.longer.push(text);
     } else {
@@ -411,12 +433,14 @@ export function buildRedactedStyleSamples(
   };
 
   const candidates = [
-    ...pickSpread(buckets.humor, 14),
-    ...pickSpread(buckets.caring, 14),
-    ...pickSpread(buckets.emotional, 14),
-    ...pickSpread(buckets.bengaliOrBanglish, 18),
-    ...pickSpread(buckets.longer, 10),
-    ...pickSpread(buckets.general, 20),
+    ...pickSpread(buckets.nicknames, 12),
+    ...pickSpread(buckets.humor, 12),
+    ...pickSpread(buckets.caring, 12),
+    ...pickSpread(buckets.emotional, 12),
+    ...pickSpread(buckets.bengaliOrBanglish, 14),
+    ...pickSpread(buckets.hindiOrHinglish, 12),
+    ...pickSpread(buckets.longer, 8),
+    ...pickSpread(buckets.general, 14),
   ];
 
   const seen = new Set<string>();

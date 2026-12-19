@@ -31,6 +31,7 @@ import {
   FREQUENCY_OPTIONS,
   INTERVAL_PRESETS,
   LANGUAGE_OPTIONS,
+  ROMANCE_INTENSITY_OPTIONS,
   THEME_ACCENT_OPTIONS,
   THEME_SURFACE_OPTIONS,
   VOICE_LANGUAGE_OPTIONS,
@@ -42,6 +43,7 @@ import {
   type MemoryItem,
   type NotificationFrequency,
   type PreferredLanguage,
+  type RomanceIntensity,
   type ScheduleSettings,
   type ThemeGlowLevel,
   type UserSettings,
@@ -490,7 +492,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `my-best-friend-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `rira-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     onNotify('Backup JSON downloaded');
@@ -773,6 +775,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         ))}
                       </select>
                     </label>
+
+                    {/* Romantic & Playful Flirting Intensity */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[#C4B5FD]">
+                          Romantic &amp; Flirting Intensity
+                        </span>
+                        <span className="text-[10px] font-medium text-[#E879F9] capitalize">
+                          {draft.romanceIntensity ?? 'playful'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {ROMANCE_INTENSITY_OPTIONS.map((opt) => {
+                          const selected = (draft.romanceIntensity ?? 'playful') === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() =>
+                                setCharDrafts((prev) => ({
+                                  ...prev,
+                                  [cid]: {
+                                    ...prev[cid],
+                                    romanceIntensity: opt.value as RomanceIntensity,
+                                  },
+                                }))
+                              }
+                              className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-semibold transition-all ${
+                                selected
+                                  ? 'border-[#C084FC] bg-[#24073E] text-white shadow-[0_0_12px_rgba(192,132,252,0.28)]'
+                                  : 'border-[#A855F7]/20 bg-[#050505] text-[#A998C9] hover:border-[#A855F7]/50 hover:text-white'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-[#A998C9]">
+                        {
+                          ROMANCE_INTENSITY_OPTIONS.find(
+                            (o) => o.value === (draft.romanceIntensity ?? 'playful')
+                          )?.description
+                        }
+                      </p>
+                    </div>
                   </div>
 
                   <button
@@ -1877,7 +1925,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 App Install &amp; Full Backup
               </h2>
               <p className="mt-1 text-sm text-[#A998C9]">
-                Install MY BEST FRIEND on your device or export all chats, memories, and settings as JSON.
+                Install RIRA on your device or export all chats, memories, and settings as JSON.
               </p>
             </div>
 
