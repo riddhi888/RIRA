@@ -1,0 +1,359 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User profile preferences and global companion settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Preferred display name or nickname for the user.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["auto", "english", "bengali", "banglish", "hindi"],
+          "description": "Global conversation language preference."
+        },
+        "voiceLanguage": {
+          "type": "string",
+          "enum": ["en-US", "bn-BD", "bn-IN", "hi-IN"],
+          "description": "Speech recognition BCP-47 language code."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were last updated."
+        }
+      },
+      "required": ["ownerId", "userName", "preferredLanguage", "voiceLanguage", "createdAt", "updatedAt"]
+    },
+    "CharacterProfile": {
+      "title": "CharacterProfile",
+      "description": "Customizable Male or Female AI Best Friend character profile metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "characterId": {
+          "type": "string",
+          "enum": ["male", "female"],
+          "description": "Slot identifier for the character."
+        },
+        "name": {
+          "type": "string",
+          "description": "User-editable best friend name.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["male", "female"],
+          "description": "Character persona gender."
+        },
+        "statusText": {
+          "type": "string",
+          "description": "Online presence status line.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "personality": {
+          "type": "string",
+          "description": "Personality traits and vibe.",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "tone": {
+          "type": "string",
+          "description": "Conversational tone style.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short custom backstory or relationship notes.",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["auto", "english", "bengali", "banglish", "hindi"],
+          "description": "Per-character preferred reply language."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["ownerId", "characterId", "name", "gender", "statusText", "personality", "tone", "bio", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a character's isolated conversation history.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "characterId": {
+          "type": "string",
+          "enum": ["male", "female"],
+          "description": "Character slot this message belongs to."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Message author role."
+        },
+        "content": {
+          "type": "string",
+          "description": "Message text content.",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "clientTimestamp": {
+          "type": "number",
+          "description": "Epoch milliseconds for chronological sorting."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was stored."
+        }
+      },
+      "required": ["ownerId", "characterId", "role", "content", "clientTimestamp", "createdAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Persistent memory item belonging strictly to a specific character.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "characterId": {
+          "type": "string",
+          "enum": ["male", "female"],
+          "description": "Character slot this memory belongs to."
+        },
+        "content": {
+          "type": "string",
+          "description": "Fact, preference, joke, or moment remembered by the companion.",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Personal", "Interests", "Favorites", "Preferences", "Events", "Emotional", "Conversations", "Inside Jokes", "Goals", "Moments"],
+          "description": "Memory classification."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether this memory is actively prioritized in conversation context."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["auto", "manual"],
+          "description": "Whether extracted from chat or manually added."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when memory was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when memory was last updated."
+        }
+      },
+      "required": ["ownerId", "characterId", "content", "category", "pinned", "source", "createdAt", "updatedAt"]
+    },
+    "StyleProfile": {
+      "title": "StyleProfile",
+      "description": "Private abstracted communication style profile derived from a user-imported WhatsApp chat export (no raw messages stored).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "characterId": {
+          "type": "string",
+          "enum": ["male", "female"],
+          "description": "Character slot this style profile belongs to."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this style profile is currently active in replies."
+        },
+        "speakerLabel": {
+          "type": "string",
+          "description": "Short label for the analyzed speaker.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Sanitized original filename of the imported export.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "messageCountAnalyzed": {
+          "type": "number",
+          "description": "Number of parsed messages used for local style metrics."
+        },
+        "avgWordsPerMessage": {
+          "type": "number",
+          "description": "Average words per message for the analyzed speaker."
+        },
+        "speakingPatterns": {
+          "type": "string",
+          "description": "Summary of sentence flow, openings, and speaking patterns.",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "vocabulary": {
+          "type": "string",
+          "description": "Common slang, filler words, and vocabulary tendencies.",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "bengaliBanglishStyle": {
+          "type": "string",
+          "description": "Bengali script, Banglish transliteration, and pronoun register style.",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "humorAndTeasing": {
+          "type": "string",
+          "description": "Humor, sarcasm, banter, and playful teasing style.",
+          "minLength": 0,
+          "maxLength": 350
+        },
+        "caringExpressions": {
+          "type": "string",
+          "description": "How warmth, check-ins, and care are expressed.",
+          "minLength": 0,
+          "maxLength": 350
+        },
+        "emotionalCommunication": {
+          "type": "string",
+          "description": "How empathy, reassurance, and deeper emotions are communicated.",
+          "minLength": 0,
+          "maxLength": 350
+        },
+        "messageLengthAndReplyPatterns": {
+          "type": "string",
+          "description": "Typical reply length, pacing, and multi-message burst rhythm.",
+          "minLength": 0,
+          "maxLength": 350
+        },
+        "emojiHabits": {
+          "type": "string",
+          "description": "Emoji frequency and expressive habits.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "styleSummary": {
+          "type": "string",
+          "description": "Concise overall voice and vibe summary.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "importedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when the chat export was analyzed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when style profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when style profile was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "characterId",
+        "enabled",
+        "speakerLabel",
+        "fileName",
+        "messageCountAnalyzed",
+        "avgWordsPerMessage",
+        "speakingPatterns",
+        "vocabulary",
+        "bengaliBanglishStyle",
+        "humorAndTeasing",
+        "caringExpressions",
+        "emotionalCommunication",
+        "messageLengthAndReplyPatterns",
+        "emojiHabits",
+        "styleSummary",
+        "importedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserSettings" },
+      "description": "User profile settings keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/characters/{characterId}": {
+      "schema": { "$ref": "CharacterProfile" },
+      "description": "Separate profile settings for male and female best friends."
+    },
+    "/users/{userId}/characters/{characterId}/messages/{messageId}": {
+      "schema": { "$ref": "ChatMessage" },
+      "description": "Completely isolated conversation messages per character."
+    },
+    "/users/{userId}/characters/{characterId}/memories/{memoryId}": {
+      "schema": { "$ref": "MemoryItem" },
+      "description": "Completely isolated persistent memories per character."
+    },
+    "/users/{userId}/characters/{characterId}/styleProfiles/{profileId}": {
+      "schema": { "$ref": "StyleProfile" },
+      "description": "Private abstracted communication style profile per character imported from WhatsApp exports."
+    }
+  }
+}

@@ -1,0 +1,210 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCharacterId(charId) {
+      return charId in ['male', 'female'];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll(['ownerId', 'userName', 'preferredLanguage', 'voiceLanguage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'userName', 'preferredLanguage', 'voiceLanguage', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 60
+        && data.preferredLanguage in ['auto', 'english', 'bengali', 'banglish', 'hindi']
+        && data.voiceLanguage in ['en-US', 'bn-BD', 'bn-IN', 'hi-IN']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCharacterProfile(data, userId, charId) {
+      return data.keys().hasAll(['ownerId', 'characterId', 'name', 'gender', 'statusText', 'personality', 'tone', 'bio', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'characterId', 'name', 'gender', 'statusText', 'personality', 'tone', 'bio', 'preferredLanguage', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.characterId is string && data.characterId == charId && isValidCharacterId(data.characterId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.gender in ['male', 'female']
+        && data.statusText is string && data.statusText.size() >= 1 && data.statusText.size() <= 60
+        && data.personality is string && data.personality.size() >= 1 && data.personality.size() <= 400
+        && data.tone is string && data.tone.size() >= 1 && data.tone.size() <= 120
+        && data.bio is string && data.bio.size() <= 500
+        && data.preferredLanguage in ['auto', 'english', 'bengali', 'banglish', 'hindi']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, charId) {
+      return data.keys().hasAll(['ownerId', 'characterId', 'role', 'content', 'clientTimestamp', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'characterId', 'role', 'content', 'clientTimestamp', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.characterId is string && data.characterId == charId && isValidCharacterId(data.characterId)
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 8000
+        && data.clientTimestamp is number && data.clientTimestamp > 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMemoryItem(data, userId, charId) {
+      return data.keys().hasAll(['ownerId', 'characterId', 'content', 'category', 'pinned', 'source', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'characterId', 'content', 'category', 'pinned', 'source', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.characterId is string && data.characterId == charId && isValidCharacterId(data.characterId)
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 600
+        && data.category in ['Personal', 'Interests', 'Favorites', 'Preferences', 'Events', 'Emotional', 'Conversations', 'Inside Jokes', 'Goals', 'Moments']
+        && data.pinned is bool
+        && data.source in ['auto', 'manual']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStyleProfile(data, userId, charId) {
+      return data.keys().hasAll(['ownerId', 'characterId', 'enabled', 'speakerLabel', 'fileName', 'messageCountAnalyzed', 'avgWordsPerMessage', 'speakingPatterns', 'vocabulary', 'bengaliBanglishStyle', 'humorAndTeasing', 'caringExpressions', 'emotionalCommunication', 'messageLengthAndReplyPatterns', 'emojiHabits', 'styleSummary', 'importedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'characterId', 'enabled', 'speakerLabel', 'fileName', 'messageCountAnalyzed', 'avgWordsPerMessage', 'speakingPatterns', 'vocabulary', 'bengaliBanglishStyle', 'humorAndTeasing', 'caringExpressions', 'emotionalCommunication', 'messageLengthAndReplyPatterns', 'emojiHabits', 'styleSummary', 'importedAt', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.characterId is string && data.characterId == charId && isValidCharacterId(data.characterId)
+        && data.enabled is bool
+        && data.speakerLabel is string && data.speakerLabel.size() >= 1 && data.speakerLabel.size() <= 60
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120
+        && data.messageCountAnalyzed is number && data.messageCountAnalyzed >= 0 && data.messageCountAnalyzed <= 1000000
+        && data.avgWordsPerMessage is number && data.avgWordsPerMessage >= 0 && data.avgWordsPerMessage <= 500
+        && data.speakingPatterns is string && data.speakingPatterns.size() <= 400
+        && data.vocabulary is string && data.vocabulary.size() <= 400
+        && data.bengaliBanglishStyle is string && data.bengaliBanglishStyle.size() <= 400
+        && data.humorAndTeasing is string && data.humorAndTeasing.size() <= 350
+        && data.caringExpressions is string && data.caringExpressions.size() <= 350
+        && data.emotionalCommunication is string && data.emotionalCommunication.size() <= 350
+        && data.messageLengthAndReplyPatterns is string && data.messageLengthAndReplyPatterns.size() <= 350
+        && data.emojiHabits is string && data.emojiHabits.size() <= 200
+        && data.styleSummary is string && data.styleSummary.size() >= 1 && data.styleSummary.size() <= 500
+        && data.importedAt is number && data.importedAt > 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserSettings(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserSettings(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'preferredLanguage', 'voiceLanguage', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /characters/{characterId} {
+        allow get: if isValidId(userId) && isValidCharacterId(characterId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidCharacterId(characterId)
+          && isOwner(userId)
+          && isValidCharacterProfile(incoming(), userId, characterId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidCharacterId(characterId)
+          && isOwner(userId)
+          && isValidCharacterProfile(incoming(), userId, characterId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().characterId == existing().characterId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'gender', 'statusText', 'personality', 'tone', 'bio', 'preferredLanguage', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidCharacterId(characterId) && isOwner(userId);
+
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidCharacterId(characterId) && isValidId(messageId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+          allow list: if isValidId(userId) && isValidCharacterId(characterId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidCharacterId(characterId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && exists(/databases/$(database)/documents/users/$(userId)/characters/$(characterId))
+            && isValidChatMessage(incoming(), userId, characterId)
+            && incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidCharacterId(characterId) && isValidId(messageId) && isOwner(userId);
+        }
+
+        match /memories/{memoryId} {
+          allow get: if isValidId(userId) && isValidCharacterId(characterId) && isValidId(memoryId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+          allow list: if isValidId(userId) && isValidCharacterId(characterId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidCharacterId(characterId)
+            && isValidId(memoryId)
+            && isOwner(userId)
+            && exists(/databases/$(database)/documents/users/$(userId)/characters/$(characterId))
+            && isValidMemoryItem(incoming(), userId, characterId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time;
+          allow update: if isValidId(userId)
+            && isValidCharacterId(characterId)
+            && isValidId(memoryId)
+            && isOwner(userId)
+            && isValidMemoryItem(incoming(), userId, characterId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().characterId == existing().characterId
+            && incoming().source == existing().source
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'category', 'pinned', 'updatedAt']);
+          allow delete: if isValidId(userId) && isValidCharacterId(characterId) && isValidId(memoryId) && isOwner(userId);
+        }
+
+        match /styleProfiles/{profileId} {
+          allow get: if isValidId(userId) && isValidCharacterId(characterId) && profileId == 'current' && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+          allow list: if isValidId(userId) && isValidCharacterId(characterId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidCharacterId(characterId)
+            && profileId == 'current'
+            && isOwner(userId)
+            && exists(/databases/$(database)/documents/users/$(userId)/characters/$(characterId))
+            && isValidStyleProfile(incoming(), userId, characterId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time;
+          allow update: if isValidId(userId)
+            && isValidCharacterId(characterId)
+            && profileId == 'current'
+            && isOwner(userId)
+            && isValidStyleProfile(incoming(), userId, characterId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().characterId == existing().characterId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'speakerLabel', 'fileName', 'messageCountAnalyzed', 'avgWordsPerMessage', 'speakingPatterns', 'vocabulary', 'bengaliBanglishStyle', 'humorAndTeasing', 'caringExpressions', 'emotionalCommunication', 'messageLengthAndReplyPatterns', 'emojiHabits', 'styleSummary', 'importedAt', 'updatedAt']);
+          allow delete: if isValidId(userId) && isValidCharacterId(characterId) && profileId == 'current' && isOwner(userId);
+        }
+      }
+    }
+  }
+}

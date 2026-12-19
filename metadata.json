@@ -1,0 +1,10 @@
+{
+  "name": "Remix Bff main ",
+  "description": "Imported from GitHub: riddhi888/Bff",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
