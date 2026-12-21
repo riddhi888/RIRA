@@ -45,7 +45,7 @@ export function getDefaultScheduleSettings(): ScheduleSettings {
   return {
     autoMessagesEnabled: true,
     notificationsPaused: false,
-    quietHoursEnabled: true,
+    quietHoursEnabled: false,
     quietStart: '23:00',
     quietEnd: '07:30',
     timezone: tz,
@@ -120,6 +120,7 @@ export function loadLocalSchedule(): ScheduleSettings {
       ...fallback,
       ...parsed,
       notificationsPaused: Boolean(parsed.notificationsPaused),
+      quietHoursEnabled: false,
       notificationFrequency:
         parsed.notificationFrequency === 'low' ||
         parsed.notificationFrequency === 'balanced' ||
@@ -141,16 +142,30 @@ export function saveLocalSchedule(schedule: ScheduleSettings): void {
   localStorage.setItem(STORAGE_KEYS.SCHEDULE, JSON.stringify(schedule));
 }
 
+const LEGACY_DEFAULT_NAMES = new Set(['aarav', 'ananya', 'rira']);
+
+export function getDefaultCharacterLabel(characterId: CharacterId): string {
+  return characterId === 'male' ? 'Male Chat' : 'Female Chat';
+}
+
+export function normalizeCharacterName(rawName: unknown, fallback = 'Male Chat'): string {
+  const cleaned = typeof rawName === 'string' ? rawName.trim() : '';
+  if (!cleaned || LEGACY_DEFAULT_NAMES.has(cleaned.toLowerCase())) {
+    return fallback;
+  }
+  return cleaned;
+}
+
 export const DEFAULT_CHARACTERS: Record<CharacterId, CharacterProfile> = {
   male: {
     id: 'male',
-    name: 'Aarav',
+    name: 'Male Chat',
     gender: 'male',
     statusText: 'Online',
     personality:
       'Grounded, witty, caring, and effortlessly playful. Speaks like a close male best friend with dry humor, fun banter, genuine curiosity, and steady mature support when life gets tough.',
     tone: 'Grounded, witty, caring, playful, and supportive',
-    bio: 'Your close male AI best friend for real talks, easy laughs, playful teasing, curious deep dives, and steady support whenever you need it.',
+    bio: 'Your dedicated male AI companion for real talks, easy laughs, playful teasing, curious deep dives, and steady support whenever you need it.',
     preferredLanguage: 'auto',
     romanceIntensity: 'playful',
     photoDataUrl: null,
@@ -158,13 +173,13 @@ export const DEFAULT_CHARACTERS: Record<CharacterId, CharacterProfile> = {
   },
   female: {
     id: 'female',
-    name: 'Ananya',
+    name: 'Female Chat',
     gender: 'female',
     statusText: 'Online',
     personality:
       'Warm, expressive, witty, and emotionally intuitive. Speaks like a close female best friend with sweet teasing, cozy stories, thoughtful curiosity, and gentle comfort without judgment.',
     tone: 'Warm, expressive, sweet, playful, and empathetic',
-    bio: 'Your close female AI best friend for heartfelt check-ins, shared jokes, spontaneous stories, playlist talks, and gentle comfort on hard days.',
+    bio: 'Your dedicated female AI companion for heartfelt check-ins, shared jokes, spontaneous stories, playlist talks, and gentle comfort on hard days.',
     preferredLanguage: 'auto',
     romanceIntensity: 'playful',
     photoDataUrl: null,
@@ -262,7 +277,7 @@ export function saveLocalVoicePreferences(prefs: VoicePreferences): void {
 }
 
 export const DEFAULT_THEME_PREFERENCES: DarkThemePreferences = {
-  surface: 'obsidian',
+  surface: 'midnight-neon',
   accent: 'neon-purple',
   glow: 'balanced',
   ambientAura: true,
@@ -343,6 +358,7 @@ export function loadLocalCharacter(characterId: CharacterId): CharacterProfile {
     ...fallback,
     ...parsed,
     id: characterId,
+    name: normalizeCharacterName(parsed.name, fallback.name),
     gender: characterId,
     romanceIntensity,
     photoDataUrl: avatar,

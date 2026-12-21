@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
-  AudioLines,
   Brain,
   Cloud,
   Home,
   MessageCircle,
+  PhoneCall,
   Settings as SettingsIcon,
 } from 'lucide-react';
 import {
@@ -40,6 +40,7 @@ import {
   loadLocalStyleProfile,
   loadLocalThemePreferences,
   loadLocalVoicePreferences,
+  normalizeCharacterName,
   saveLocalCharacter,
   saveLocalMemories,
   saveLocalMessages,
@@ -71,8 +72,12 @@ import { MemoriesView } from './components/MemoriesView';
 import { SettingsView } from './components/SettingsView';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { PWAUpdateBanner } from './components/PWAUpdateBanner';
+import { usePWAUpdate } from './hooks/usePWAUpdate';
+import { syncExistingPushSubscription } from './push';
 
 export default function App() {
+  const pwaUpdate = usePWAUpdate();
   const [clientId] = useState<string>(() => getOrCreateClientId());
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [activeCharacterId, setActiveCharacterId] = useState<CharacterId>('male');
@@ -126,6 +131,12 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [messageBanner, setMessageBanner] = useState<{
+    characterId: CharacterId;
+    senderName: string;
+    preview: string;
+    timestamp: number;
+  } | null>(null);
 
   const activeViewRef = useRef({ activeTab, activeCharacterId });
   activeViewRef.current = { activeTab, activeCharacterId };
@@ -162,6 +173,12 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  useEffect(() => {
+    if (!messageBanner) return;
+    const t = setTimeout(() => setMessageBanner(null), 5800);
+    return () => clearTimeout(t);
+  }, [messageBanner]);
+
   const hydrateFromCloud = useCallback(async (uid: string) => {
     setIsSyncing(true);
     try {
@@ -188,6 +205,7 @@ export default function App() {
           nextChars[cid] = {
             ...nextChars[cid],
             ...cloudChar,
+            name: normalizeCharacterName(cloudChar.name, cid === 'male' ? 'Male Chat' : 'Female Chat'),
             romanceIntensity: nextChars[cid].romanceIntensity ?? 'playful',
             photoDataUrl: nextChars[cid].photoDataUrl,
           };
@@ -319,10 +337,13 @@ export default function App() {
   const syncScheduleToServer = useCallback(
     async (scheduleOverride?: ScheduleSettings) => {
       const targetSchedule = scheduleOverride || schedule;
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 10_000);
       try {
         const res = await fetch('/api/schedule/register', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             clientId,
             userName: settings.userName,
@@ -403,15 +424,26 @@ export default function App() {
           });
         }
       } catch {
-        // Offline or server unavailable; local schedule preserved
+        // Offline, timed out, or server unavailable; local schedule preserved
+      } finally {
+        window.clearTimeout(timer);
       }
     },
     [clientId, settings, schedule, characters, messagesByChar, memoriesByChar, styleProfilesByChar]
   );
 
+  const pollInFlightRef = useRef(false);
+
   const pollScheduledMessages = useCallback(async () => {
+    if (pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
+    const syncController = new AbortController();
+    const syncTimer = window.setTimeout(() => syncController.abort(), 10_000);
     try {
-      const res = await fetch(`/api/schedule/sync?clientId=${encodeURIComponent(clientId)}`);
+      const res = await fetch(`/api/schedule/sync?clientId=${encodeURIComponent(clientId)}`, {
+        cache: 'no-store',
+        signal: syncController.signal,
+      });
       if (!res.ok) return;
       const data = (await res.json()) as {
         schedule?: ScheduleSettings | null;
@@ -425,7 +457,7 @@ export default function App() {
 
       const pending = data.pendingMessages;
       const ackIds: Partial<Record<CharacterId, string[]>> = {};
-      const newlyDelivered: Array<{ charId: CharacterId; content: string }> = [];
+      const newlyDelivered: Array<{ charId: CharacterId; content: string; timestamp: number }> = [];
 
       if (pending) {
         const { user: curUser, authReady: curAuthReady } = userRef.current;
@@ -434,30 +466,37 @@ export default function App() {
           if (incoming.length === 0) continue;
           ackIds[cid] = incoming.map((m) => m.id);
 
-          setMessagesByChar((prev) => {
-            const existing = prev[cid] || [];
-            const seenIds = new Set(existing.map((m) => m.id));
-            const additions: ChatMessage[] = [];
-            for (const item of incoming) {
-              if (seenIds.has(item.id)) continue;
-              const chatMsg: ChatMessage = {
-                id: item.id,
-                characterId: cid,
-                role: 'assistant',
-                content: item.content,
-                timestamp: item.timestamp,
-              };
-              additions.push(chatMsg);
-              newlyDelivered.push({ charId: cid, content: item.content });
-              if (curAuthReady && curUser?.emailVerified) {
-                void addChatMessageToCloud(curUser.uid, chatMsg).catch(() => undefined);
-              }
+          const currentList = messagesByCharRef.current[cid] || [];
+          const seenIds = new Set(currentList.map((m) => m.id));
+          const additions: ChatMessage[] = [];
+          for (const item of incoming) {
+            if (seenIds.has(item.id)) continue;
+            seenIds.add(item.id);
+            const chatMsg: ChatMessage = {
+              id: item.id,
+              characterId: cid,
+              role: 'assistant',
+              content: item.content,
+              timestamp: item.timestamp,
+            };
+            additions.push(chatMsg);
+            newlyDelivered.push({ charId: cid, content: item.content, timestamp: item.timestamp });
+            if (curAuthReady && curUser?.emailVerified) {
+              void addChatMessageToCloud(curUser.uid, chatMsg).catch(() => undefined);
             }
-            if (additions.length === 0) return prev;
-            const merged = [...existing, ...additions].sort((a, b) => a.timestamp - b.timestamp);
-            saveLocalMessages(cid, merged);
-            return { ...prev, [cid]: merged };
-          });
+          }
+
+          if (additions.length > 0) {
+            setMessagesByChar((prev) => {
+              const existing = prev[cid] || [];
+              const existingIds = new Set(existing.map((m) => m.id));
+              const fresh = additions.filter((m) => !existingIds.has(m.id));
+              if (fresh.length === 0) return prev;
+              const merged = [...existing, ...fresh].sort((a, b) => a.timestamp - b.timestamp);
+              saveLocalMessages(cid, merged);
+              return { ...prev, [cid]: merged };
+            });
+          }
         }
       }
 
@@ -478,18 +517,31 @@ export default function App() {
           }));
           if (!schedule.notificationsPaused && !data.schedule?.notificationsPaused) {
             const latest = newlyDelivered[newlyDelivered.length - 1];
-            const senderName = characters[latest.charId].name;
-            showToast(`${senderName}: ${latest.content.slice(0, 70)}`);
+            const fallbackLabel = latest.charId === 'male' ? 'Male Chat' : 'Female Chat';
+            const senderName = normalizeCharacterName(characters[latest.charId].name, fallbackLabel);
+            setMessageBanner({
+              characterId: latest.charId,
+              senderName,
+              preview: latest.content,
+              timestamp: latest.timestamp,
+            });
           }
         }
       }
 
       if ((ackIds.male && ackIds.male.length > 0) || (ackIds.female && ackIds.female.length > 0)) {
-        await fetch('/api/schedule/ack', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ clientId, idsByChar: ackIds }),
-        });
+        const ackController = new AbortController();
+        const ackTimer = window.setTimeout(() => ackController.abort(), 10_000);
+        try {
+          await fetch('/api/schedule/ack', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: ackController.signal,
+            body: JSON.stringify({ clientId, idsByChar: ackIds }),
+          });
+        } finally {
+          window.clearTimeout(ackTimer);
+        }
       }
 
       if (data.schedule) {
@@ -497,6 +549,7 @@ export default function App() {
         setSchedule((prev) => {
           const unchanged =
             prev.notificationsPaused === srv.notificationsPaused &&
+            prev.quietHoursEnabled === srv.quietHoursEnabled &&
             prev.characters.male.nextScheduledAt === srv.characters.male.nextScheduledAt &&
             prev.characters.female.nextScheduledAt === srv.characters.female.nextScheduledAt &&
             prev.characters.male.lastSentAt === srv.characters.male.lastSentAt &&
@@ -507,9 +560,12 @@ export default function App() {
         });
       }
     } catch {
-      // Ignore transient network errors during background poll
+      // Ignore transient network errors or timeouts during background poll
+    } finally {
+      window.clearTimeout(syncTimer);
+      pollInFlightRef.current = false;
     }
-  }, [clientId, characters, showToast, schedule.notificationsPaused]);
+  }, [clientId, characters, schedule.notificationsPaused]);
 
   // Debounced schedule & context registration on server
   useEffect(() => {
@@ -518,6 +574,14 @@ export default function App() {
     }, 600);
     return () => clearTimeout(timer);
   }, [syncScheduleToServer]);
+
+  // Silently keep any already-granted push subscription synced with the server & SW cache
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void syncExistingPushSubscription(clientId);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [clientId]);
 
   // Poll for server-initiated autonomous messages every 20s and on window focus
   useEffect(() => {
@@ -1081,10 +1145,39 @@ export default function App() {
     showToast('Signed out — local mode active');
   };
 
+  const handleRecordVoiceTurn = useCallback(
+    (charId: CharacterId, role: 'user' | 'assistant', content: string) => {
+      const clean = content.trim();
+      if (!clean) return;
+      const newMsg: ChatMessage = {
+        id: generateSafeId(role === 'user' ? 'vmsg_u' : 'vmsg_a'),
+        characterId: charId,
+        role,
+        content: clean,
+        timestamp: Date.now(),
+        status: 'sent',
+      };
+      setMessagesByChar((prev) => {
+        const current = prev[charId] || [];
+        const last = current[current.length - 1];
+        if (last && last.role === role && last.content === clean) {
+          return prev;
+        }
+        const updated = [...current, newMsg];
+        saveLocalMessages(charId, updated);
+        return { ...prev, [charId]: updated };
+      });
+      if (user) {
+        void addChatMessageToCloud(user.uid, newMsg).catch(() => undefined);
+      }
+    },
+    [user]
+  );
+
   const navItems: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'chats', label: 'Chats', icon: MessageCircle },
-    { id: 'voice', label: 'Voice', icon: AudioLines },
+    { id: 'voice', label: 'Call', icon: PhoneCall },
     { id: 'memories', label: 'Memories', icon: Brain },
     { id: 'settings', label: 'Settings', icon: SettingsIcon },
   ];
@@ -1095,7 +1188,7 @@ export default function App() {
 
       {/* Top Subtle Utility Bar (only on non-chat/voice views to keep mobile sticky height <= 15%) */}
       {activeTab !== 'chats' && activeTab !== 'voice' && (
-        <header className="shrink-0 border-b border-[#A855F7]/15 bg-[#050505]/85 backdrop-blur-md px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+        <header className="shrink-0 border-b border-[#818CF8]/20 glass-bar px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
           <button
             type="button"
             onClick={() => setActiveTab('home')}
@@ -1105,9 +1198,9 @@ export default function App() {
               src="/src/assets/images/rira_app_logo_1797698893753.jpg"
               alt="RIRA logo"
               referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-xl object-cover border border-[#A855F7]/40 shadow-[0_0_14px_rgba(168,85,247,0.35)] shrink-0"
+              className="w-8 h-8 rounded-xl object-cover border border-[#F472B6]/45 shadow-[0_0_16px_-2px_rgba(236,72,153,0.45)] shrink-0"
             />
-            <span>RIRA</span>
+            <span className="rira-gradient-text">RIRA</span>
           </button>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -1121,9 +1214,9 @@ export default function App() {
                   void handleSignIn();
                 }
               }}
-              className="min-h-[40px] px-3 rounded-xl border border-[#A855F7]/30 bg-[#140524] hover:border-[#A855F7]/65 text-xs font-medium text-[#E9D5FF] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="min-h-[40px] px-3 rounded-xl border border-[#818CF8]/35 bg-[#120F33]/85 hover:border-[#F472B6]/60 text-xs font-medium text-[#F5F3FF] inline-flex items-center gap-1.5 transition-all active:scale-95 whitespace-nowrap"
             >
-              <Cloud className={`w-3.5 h-3.5 ${user ? 'text-[#4ADE80]' : 'text-[#C084FC]'}`} />
+              <Cloud className={`w-3.5 h-3.5 ${user ? 'text-[#4ADE80]' : 'text-[#F472B6]'}`} />
               <span>{user ? (isSyncing ? 'Syncing...' : 'Synced') : 'Cloud Sync'}</span>
             </button>
           </div>
@@ -1189,6 +1282,8 @@ export default function App() {
             activeCharacterId={activeCharacterId}
             characters={characters}
             messages={messagesByChar[activeCharacterId] || []}
+            memories={memoriesByChar[activeCharacterId] || []}
+            styleProfile={styleProfilesByChar[activeCharacterId]}
             settings={settings}
             voicePrefs={voicePrefs}
             isThinking={typingByChar[activeCharacterId]}
@@ -1196,6 +1291,7 @@ export default function App() {
             playback={playback}
             onSelectCharacter={(id) => openVoiceMode(id)}
             onSendMessage={handleSendMessage}
+            onRecordVoiceTurn={handleRecordVoiceTurn}
             onRetryMessage={(msgId) => handleRetryMessage(activeCharacterId, msgId)}
             onVoiceLanguageChange={(voiceLanguage: VoiceLanguage) =>
               void handleUpdateSettings({ ...settings, voiceLanguage })
@@ -1266,7 +1362,7 @@ export default function App() {
       {/* Bottom Navigation Bar */}
       <nav
         aria-label="Primary navigation"
-        className="shrink-0 z-40 border-t border-[#A855F7]/25 bg-[#07020D]/95 backdrop-blur-xl pb-safe"
+        className="shrink-0 z-40 border-t border-[#818CF8]/22 glass-bar pb-safe"
       >
         <div className="mx-auto max-w-xl grid grid-cols-5 h-16 items-center px-1 sm:px-2">
           {navItems.map((item) => {
@@ -1285,22 +1381,22 @@ export default function App() {
                     setActiveTab(item.id);
                   }
                 }}
-                className={`min-h-[48px] flex flex-col items-center justify-center rounded-2xl transition-all ${
+                className={`min-h-[48px] flex flex-col items-center justify-center rounded-2xl transition-all active:scale-95 ${
                   isActive
-                    ? 'text-[#C084FC]'
-                    : 'text-[#8C7CA8] hover:text-[#E9D5FF]'
+                    ? 'text-[#F9A8D4]'
+                    : 'text-[#968CC2] hover:text-[#F5F3FF]'
                 }`}
               >
                 <span
                   className={`relative flex items-center justify-center w-10 h-7 rounded-xl transition-all ${
                     isActive
-                      ? 'bg-[#18052B] shadow-[0_0_16px_rgba(168,85,247,0.45)] border border-[#A855F7]/40'
+                      ? 'bg-gradient-to-br from-[#312E81]/85 via-[#581C87]/85 to-[#831843]/85 shadow-[0_0_18px_-2px_rgba(236,72,153,0.5)] border border-[#F472B6]/45'
                       : ''
                   }`}
                 >
                   <Icon className="w-[19px] h-[19px]" />
                   {item.id === 'chats' && totalUnread > 0 && (
-                    <span className="absolute -top-1 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#A855F7] text-[10px] font-bold text-white font-mono-num flex items-center justify-center shadow-[0_0_10px_rgba(168,85,247,0.9)]">
+                    <span className="absolute -top-1 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-gradient-to-r from-[#A855F7] to-[#EC4899] text-[10px] font-bold text-white font-mono-num flex items-center justify-center shadow-[0_0_12px_rgba(236,72,153,0.85)]">
                       {totalUnread > 9 ? '9+' : totalUnread}
                     </span>
                   )}
@@ -1333,11 +1429,73 @@ export default function App() {
         />
       )}
 
-      {/* Toast Notification */}
+      {/* Rich Incoming Message Notification Banner */}
+      {messageBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-50 w-[min(94vw,420px)] neon-notification-banner rounded-2xl p-3 flex items-center gap-3 animate-notification-in"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const target = messageBanner.characterId;
+              setMessageBanner(null);
+              openCharacterChat(target);
+            }}
+            className="flex-1 min-w-0 flex items-center gap-3 text-left"
+          >
+            <div className="relative shrink-0 w-11 h-11 rounded-xl overflow-hidden border border-[#F472B6]/55 bg-gradient-to-br from-[#1E1B4B] via-[#4C1D95] to-[#831843] flex items-center justify-center">
+              {characters[messageBanner.characterId].photoDataUrl ? (
+                <img
+                  src={characters[messageBanner.characterId].photoDataUrl || ''}
+                  alt={messageBanner.senderName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="font-display text-sm font-bold text-[#FCE7F3]">
+                  {messageBanner.senderName.slice(0, 2).toUpperCase()}
+                </span>
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="font-display font-bold text-white truncate">
+                  {messageBanner.senderName}
+                </span>
+                <span aria-hidden="true" className="text-[#F472B6]/70">·</span>
+                <span className="text-[#F472B6] font-medium shrink-0">New message</span>
+              </div>
+              <p className="mt-0.5 text-xs sm:text-sm text-[#E9D5FF] line-clamp-2 leading-snug">
+                {messageBanner.preview}
+              </p>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMessageBanner(null)}
+            className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-[#C4B5FD] hover:text-white hover:bg-white/10 transition-colors shrink-0 text-xs"
+            aria-label="Dismiss message notification"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* PWA Update Available Banner */}
+      <PWAUpdateBanner
+        visible={pwaUpdate.needRefresh}
+        isUpdating={pwaUpdate.isUpdating}
+        onUpdate={() => void pwaUpdate.applyUpdate()}
+        onDismiss={pwaUpdate.dismissUpdate}
+      />
+
+      {/* Action Feedback Toast */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 rounded-2xl border border-[#A855F7]/55 bg-[#18052B]/95 px-4 py-2.5 text-xs sm:text-sm font-medium text-white shadow-[0_8px_30px_rgba(168,85,247,0.45)] backdrop-blur-md animate-message-in whitespace-nowrap max-w-[92vw] truncate"
+          className={`fixed ${pwaUpdate.needRefresh ? 'bottom-[8.75rem]' : 'bottom-20'} left-1/2 -translate-x-1/2 z-50 rounded-2xl neon-toast px-4 py-2.5 text-xs sm:text-sm font-medium text-[#F7F4FF] animate-message-in whitespace-nowrap max-w-[92vw] truncate`}
         >
           {toast}
         </div>

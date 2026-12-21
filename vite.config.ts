@@ -14,14 +14,14 @@ export default defineConfig(() => {
         strategies: 'injectManifest',
         srcDir: 'src',
         filename: 'sw.ts',
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
           id: '/',
           name: 'RIRA',
           short_name: 'RIRA',
           description:
-            'Personal AI companion app featuring two customizable best friends with separate memories, voice input, and multilingual chat.',
+            'Personal AI companion app with separate Male Chat and Female Chat conversations, private memories, voice calling, and multilingual chat.',
           theme_color: '#050505',
           background_color: '#050505',
           display: 'standalone',
@@ -51,6 +51,7 @@ export default defineConfig(() => {
         injectManifest: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/node_modules/**/*', 'sw.js', 'workbox-*.js', 'dev-sw.js'],
         },
         devOptions: {
           enabled: true,

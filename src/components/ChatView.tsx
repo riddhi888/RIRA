@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
-  AudioLines,
   BookmarkPlus,
   Brain,
   Check,
@@ -10,6 +9,7 @@ import {
   Mic,
   MicOff,
   Pause,
+  PhoneCall,
   Play,
   RotateCcw,
   Send,
@@ -228,15 +228,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   return (
-    <div className="mx-auto w-full max-w-4xl flex-1 min-h-0 flex flex-col">
+    <div className="mx-auto w-full max-w-4xl flex-1 min-h-0 flex flex-col animate-view-in">
       {/* Chat Header */}
-      <header className="shrink-0 border-b border-[#A855F7]/20 bg-[#08020E]/90 backdrop-blur-md px-3 sm:px-5 py-2.5">
+      <header className="shrink-0 border-b border-[#818CF8]/22 glass-bar px-3 sm:px-5 py-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onBackHome}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#C4B5FD] hover:text-white hover:bg-[#18052B] transition-colors shrink-0"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#D4C6FC] hover:text-white hover:bg-[#1E1448]/80 transition-colors shrink-0 active:scale-95"
               aria-label="Back to Home"
             >
               <ArrowLeft className="w-5 h-5" />
@@ -251,30 +251,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </h2>
               </div>
               <div className="flex items-center gap-1.5 text-xs text-[#C4B5FD]">
-                <span className="text-[#4ADE80] font-medium">
+                <span className={`font-medium ${isTyping ? 'text-[#F472B6]' : 'text-[#4ADE80]'}`}>
                   {isTyping ? 'Typing...' : character.statusText || 'Online'}
                 </span>
-                <span aria-hidden="true" className="text-[#A855F7]/60">·</span>
-                <span className="truncate">{character.id === 'male' ? 'Male Best Friend' : 'Female Best Friend'}</span>
+                <span aria-hidden="true" className="text-[#818CF8]/60">·</span>
+                <span className="truncate">Separate memory &amp; history</span>
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            {/* Switch between Male and Female character */}
-            <div className="hidden sm:flex items-center rounded-xl bg-[#120420] border border-[#A855F7]/25 p-1">
+            {/* Switch between Male Chat and Female Chat */}
+            <div className="hidden sm:flex items-center rounded-xl bg-[#0D0A26]/90 border border-[#818CF8]/25 p-1">
               {(['male', 'female'] as CharacterId[]).map((cid) => (
                 <button
                   key={cid}
                   type="button"
                   onClick={() => onSelectCharacter(cid)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
                     activeCharacterId === cid
-                      ? 'bg-[#A855F7] text-white shadow-[0_0_12px_rgba(168,85,247,0.5)]'
+                      ? 'neon-button text-white'
                       : 'text-[#C4B5FD] hover:text-white'
                   }`}
                 >
-                  {characters[cid].name}
+                  {cid === 'male' ? 'Male Chat' : 'Female Chat'}
                 </button>
               ))}
             </div>
@@ -282,12 +282,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <button
               type="button"
               onClick={() => onOpenVoiceMode(activeCharacterId)}
-              className="min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3 rounded-xl border border-[#A855F7]/30 bg-[#140524] hover:bg-[#18052B] text-xs font-medium text-[#E9D5FF] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              title="Open Voice Conversation"
-              aria-label="Open Voice Conversation"
+              className="min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3 rounded-xl border border-[#F472B6]/40 bg-[#160F38]/90 hover:bg-[#241350] hover:border-[#F472B6]/70 text-xs font-semibold text-[#FCE7F3] inline-flex items-center gap-1.5 transition-all active:scale-95 whitespace-nowrap shadow-[0_0_16px_-6px_rgba(236,72,153,0.5)]"
+              title={`Start live voice call with ${character.name}`}
+              aria-label={`Start live voice call with ${character.name}`}
             >
-              <AudioLines className="w-4 h-4 text-[#C084FC]" />
-              <span className="hidden md:inline">Voice</span>
+              <PhoneCall className="w-4 h-4 text-[#F472B6]" />
+              <span className="hidden md:inline">Call</span>
             </button>
 
             <button
@@ -334,19 +334,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
 
         {/* Mobile compact switcher */}
-        <div className="mt-2 flex sm:hidden items-center gap-1.5 rounded-xl bg-[#120420] border border-[#A855F7]/20 p-1">
+        <div className="mt-2 flex sm:hidden items-center gap-1.5 rounded-xl bg-[#0D0A26]/90 border border-[#818CF8]/22 p-1">
           {(['male', 'female'] as CharacterId[]).map((cid) => (
             <button
               key={cid}
               type="button"
               onClick={() => onSelectCharacter(cid)}
-              className={`flex-1 py-1.5 rounded-lg text-xs font-medium transition-colors truncate px-2 ${
+              className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all truncate px-2 ${
                 activeCharacterId === cid
-                  ? 'bg-[#A855F7] text-white'
+                  ? 'neon-button text-white'
                   : 'text-[#C4B5FD]'
               }`}
             >
-              {characters[cid].name} ({cid === 'male' ? 'Male' : 'Female'})
+              {cid === 'male' ? 'Male Chat' : 'Female Chat'}
             </button>
           ))}
         </div>
@@ -426,26 +426,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
           messages.map((msg, idx) => {
             const isUser = msg.role === 'user';
             const prev = messages[idx - 1];
+            const next = messages[idx + 1];
             const showDate =
               !prev ||
               new Date(prev.timestamp).toDateString() !== new Date(msg.timestamp).toDateString();
+            const isGroupedWithPrev =
+              !showDate &&
+              prev &&
+              prev.role === msg.role &&
+              msg.timestamp - prev.timestamp < 5 * 60 * 1000;
+            const isGroupedWithNext =
+              next &&
+              next.role === msg.role &&
+              new Date(next.timestamp).toDateString() === new Date(msg.timestamp).toDateString() &&
+              next.timestamp - msg.timestamp < 5 * 60 * 1000;
 
             return (
               <React.Fragment key={msg.id}>
                 {showDate && (
-                  <div className="flex justify-center py-2">
-                    <span className="text-[11px] font-medium text-[#A998C9] tracking-wide">
+                  <div className="flex items-center justify-center gap-3 py-2.5">
+                    <span className="h-px w-10 bg-gradient-to-r from-transparent to-[#818CF8]/35" aria-hidden="true" />
+                    <span className="text-[11px] font-medium text-[#B7A9E0] tracking-wide">
                       {formatDateDivider(msg.timestamp)}
                     </span>
+                    <span className="h-px w-10 bg-gradient-to-l from-transparent to-[#F472B6]/35" aria-hidden="true" />
                   </div>
                 )}
 
                 <div
                   className={`flex items-end gap-2 animate-message-in ${
                     isUser ? 'justify-end' : 'justify-start'
-                  }`}
+                  } ${isGroupedWithPrev ? '-mt-1.5' : ''}`}
                 >
-                  {!isUser && <CharacterAvatar character={character} size="sm" />}
+                  {!isUser &&
+                    (isGroupedWithNext ? (
+                      <div className="w-10 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <CharacterAvatar character={character} size="sm" />
+                    ))}
 
                   <div
                     className={`group max-w-[82%] sm:max-w-[72%] flex flex-col ${
@@ -453,12 +471,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     }`}
                   >
                     <div
-                      className={`rounded-2xl px-4 py-2.5 text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words ${
+                      className={`px-4 py-2.5 text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words transition-shadow ${
                         isUser
                           ? msg.status === 'failed'
-                            ? 'rounded-br-md bg-gradient-to-br from-[#9333EA]/70 to-[#7E22CE]/70 border border-rose-400/70 text-white shadow-[0_6px_24px_-6px_rgba(244,63,94,0.35)]'
-                            : 'rounded-br-md bg-gradient-to-br from-[#9333EA] to-[#7E22CE] text-white shadow-[0_6px_24px_-6px_rgba(168,85,247,0.55)]'
-                          : 'rounded-bl-md bg-[#18052B] border border-[#A855F7]/30 text-[#F5F3FF] shadow-[0_6px_22px_-10px_rgba(168,85,247,0.3)]'
+                            ? 'rounded-[20px] rounded-br-md bg-gradient-to-br from-[#9333EA]/75 to-[#BE185D]/75 border border-rose-400/70 text-white shadow-[0_6px_24px_-6px_rgba(244,63,94,0.4)]'
+                            : `neon-bubble-user text-white ${isGroupedWithPrev ? 'rounded-tr-lg' : 'rounded-t-[20px]'} ${isGroupedWithNext ? 'rounded-b-[20px] rounded-br-lg' : 'rounded-bl-[20px] rounded-br-[6px]'}`
+                          : `neon-bubble-ai text-[#F7F4FF] ${isGroupedWithPrev ? 'rounded-tl-lg' : 'rounded-t-[20px]'} ${isGroupedWithNext ? 'rounded-b-[20px] rounded-bl-lg' : 'rounded-br-[20px] rounded-bl-[6px]'}`
                       }`}
                     >
                       {msg.content}
@@ -592,13 +610,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {isTyping && (
           <div className="flex items-end gap-2 animate-message-in" role="status" aria-live="polite">
             <CharacterAvatar character={character} size="sm" />
-            <div className="rounded-2xl rounded-bl-md bg-[#18052B] border border-[#A855F7]/30 px-4 py-3 flex items-center gap-2">
+            <div className="neon-bubble-ai rounded-[20px] rounded-bl-[6px] px-4 py-3 flex items-center gap-2.5">
               <div className="flex items-center gap-1.5" aria-hidden="true">
-                <span className="h-2 w-2 rounded-full bg-[#C084FC] typing-dot-1" />
-                <span className="h-2 w-2 rounded-full bg-[#C084FC] typing-dot-2" />
-                <span className="h-2 w-2 rounded-full bg-[#C084FC] typing-dot-3" />
+                <span className="h-2.5 w-2.5 rounded-full typing-dot-1" />
+                <span className="h-2.5 w-2.5 rounded-full typing-dot-2" />
+                <span className="h-2.5 w-2.5 rounded-full typing-dot-3" />
               </div>
-              <span className="text-xs text-[#C4B5FD]">{character.name} is typing...</span>
+              <span className="text-xs font-medium text-[#E4DCFC]">{character.name} is typing</span>
             </div>
           </div>
         )}
@@ -607,7 +625,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
 
       {/* Composer Bar */}
-      <div className="shrink-0 border-t border-[#A855F7]/20 bg-[#08020E]/95 backdrop-blur-md px-3 sm:px-5 py-3">
+      <div className="shrink-0 border-t border-[#818CF8]/22 glass-bar px-3 sm:px-5 py-3">
         {chatError && (
           <div
             role="alert"
@@ -701,7 +719,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {isRecording ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
           </button>
 
-          <div className="flex-1 min-w-0 rounded-2xl border border-[#A855F7]/30 bg-[#050505] focus-within:border-[#A855F7] focus-within:shadow-[0_0_20px_-6px_rgba(168,85,247,0.5)] transition-all">
+          <div className="flex-1 min-w-0 rounded-2xl border border-[#818CF8]/30 bg-[#070618]/90 focus-within:border-[#F472B6]/80 focus-within:shadow-[0_0_24px_-6px_rgba(236,72,153,0.5)] transition-all">
             <textarea
               ref={textareaRef}
               rows={1}
@@ -718,7 +736,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 }
               }}
               placeholder={`Message ${character.name} in Bengali, Banglish, Hindi, or English...`}
-              className="w-full resize-none bg-transparent px-3.5 py-2.5 text-sm sm:text-[15px] text-white placeholder-[#7D6D9E] focus:outline-none max-h-32"
+              className="w-full resize-none bg-transparent px-3.5 py-2.5 text-sm sm:text-[15px] text-white placeholder-[#8B82B8] focus:outline-none max-h-32"
             />
           </div>
 
@@ -726,7 +744,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={() => void handleSend()}
             disabled={!inputText.trim() || isTyping}
-            className="min-h-[44px] min-w-[44px] px-3.5 flex items-center justify-center rounded-2xl neon-button text-white disabled:opacity-40 disabled:shadow-none transition-all shrink-0"
+            className="min-h-[44px] min-w-[44px] px-4 flex items-center justify-center rounded-2xl neon-button text-white disabled:opacity-40 disabled:shadow-none shrink-0"
             aria-label="Send message"
           >
             <Send className="w-4 h-4" />

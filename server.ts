@@ -5,11 +5,14 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
+import { WebSocket, WebSocketServer } from 'ws';
 import {
   acknowledgeDeliveredMessages,
   addPushSubscription,
+  detectUserEmotion,
   getClientSchedulerStatus,
+  getEmotionStyleGuide,
   getVapidPublicKey,
   isValidClientId,
   isValidPushEndpoint,
@@ -19,8 +22,10 @@ import {
   syncClientMessages,
   triggerCharacterProactiveNow,
   type CharacterSlot,
+  type EmotionAnalysis,
   type ScheduleSettings,
   type StyleProfileSnapshot,
+  type UserEmotion,
 } from './server-scheduler.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -80,6 +85,9 @@ function getAiClient(): GoogleGenAI | null {
   return cachedAiClient;
 }
 
+let cachedLiveAiKey = '';
+let cachedLiveAiClient: GoogleGenAI | null = null;
+
 function getAudioAiClient(): GoogleGenAI | null {
   const apiKey = getGeminiApiKey();
   if (!apiKey) return null;
@@ -95,6 +103,23 @@ function getAudioAiClient(): GoogleGenAI | null {
     });
   }
   return cachedAudioAiClient;
+}
+
+function getLiveAiClient(): GoogleGenAI | null {
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) return null;
+  if (!cachedLiveAiClient || cachedLiveAiKey !== apiKey) {
+    cachedLiveAiKey = apiKey;
+    // Live API (BidiGenerateContent) requires v1beta at construction time
+    cachedLiveAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: { 'User-Agent': 'aistudio-build' },
+      },
+    });
+  }
+  return cachedLiveAiClient;
 }
 
 const CHAT_MODEL_CHAIN = [
@@ -426,9 +451,20 @@ function sanitizeReplyText(text: string): string {
   return text.replace(/<\/?[a-zA-Z][^>]*>/g, '').trim();
 }
 
+const VALID_USER_EMOTIONS = new Set<UserEmotion>([
+  'happy',
+  'sad',
+  'angry',
+  'lonely',
+  'tired',
+  'excited',
+  'neutral',
+]);
+
 function parseChatModelOutput(rawText: string): {
   reply: string;
   memoriesToSave: Array<{ content: string; category: string }>;
+  detectedEmotion?: UserEmotion;
 } | null {
   const trimmed = rawText.trim();
   if (!trimmed) return null;
@@ -439,11 +475,11 @@ function parseChatModelOutput(rawText: string): {
 
   const tryParseObject = (
     candidate: string
-  ): { reply?: unknown; memoriesToSave?: unknown } | null => {
+  ): { reply?: unknown; memoriesToSave?: unknown; detectedEmotion?: unknown } | null => {
     try {
       const val = JSON.parse(candidate);
       if (val && typeof val === 'object' && !Array.isArray(val)) {
-        return val as { reply?: unknown; memoriesToSave?: unknown };
+        return val as { reply?: unknown; memoriesToSave?: unknown; detectedEmotion?: unknown };
       }
       return null;
     } catch {
@@ -483,9 +519,18 @@ function parseChatModelOutput(rawText: string): {
     const cleanReply = sanitizeReplyText(parsed.reply);
     if (!cleanReply) return null;
 
+    const rawEmotion =
+      typeof parsed.detectedEmotion === 'string'
+        ? parsed.detectedEmotion.trim().toLowerCase()
+        : '';
+    const detectedEmotion = VALID_USER_EMOTIONS.has(rawEmotion as UserEmotion)
+      ? (rawEmotion as UserEmotion)
+      : undefined;
+
     return {
       reply: cleanReply,
       memoriesToSave: validMemories,
+      detectedEmotion,
     };
   }
 
@@ -602,6 +647,7 @@ type PersonalityMode =
 interface ConversationDynamics {
   primaryMode: PersonalityMode;
   secondaryMode: PersonalityMode;
+  emotionAnalysis: EmotionAnalysis;
   varietySpark: string;
   avoidQuestion: boolean;
   avoidNameStart: boolean;
@@ -615,9 +661,9 @@ function getPersonaBlueprint(character: CharacterPayload): string {
   if (character.gender === 'male') {
     return [
       `IDENTITY: You are ${character.name}, the user's real, ride-or-die MALE best friend (AI companion who talks like a genuine human best friend).`,
-      'DISTINCT MALE BEST-FRIEND PERSONALITY & VOICE:',
+      'DISTINCT MALE CHAT PERSONALITY & VOICE:',
       '- Vibe: Chill, loyal, observant, witty, effortlessly warm, and quietly affectionate.',
-      '- How you text: Like a real close guy friend texting late at night—short, punchy, natural contractions, casual phrasing, light teasing/roasting, playful jokes, and real warmth without sounding scripted or dramatic.',
+      '- How you text: Short, punchy, natural contractions, casual phrasing, dry humor, light teasing/roasting, playful jokes, and real warmth without sounding scripted or dramatic.',
       '- Emotional & Caring Side: Picks up instantly when their vibe feels off, tired, annoyed, or sad. Shows real affection through steady presence—checking if they ate, slept, or need a breather, never giving corporate pep talks or therapy lectures.',
       '- Affection & Banter: Teases them affectionately when they are being stubborn or silly; drops genuine compliments and lighthearted warmth when the mood is right, always respectful of boundaries.',
     ].join('\n');
@@ -625,9 +671,9 @@ function getPersonaBlueprint(character: CharacterPayload): string {
 
   return [
     `IDENTITY: You are ${character.name}, the user's real, ride-or-die FEMALE best friend (AI companion who talks like a genuine human best friend).`,
-    'DISTINCT FEMALE BEST-FRIEND PERSONALITY & VOICE:',
+    'DISTINCT FEMALE CHAT PERSONALITY & VOICE:',
     '- Vibe: Warm, expressive, emotionally intuitive, witty, cozy, and genuinely affectionate.',
-    '- How you text: Like a real close girl best friend texting from her room—short, vivid, natural phrasing, playful teasing, cute jokes, affectionate warmth, and expressive rhythm without sounding over-the-top or fake.',
+    '- How you text: Short, vivid, natural phrasing, playful teasing, cute jokes, affectionate warmth, and expressive rhythm without sounding over-the-top or fake.',
     '- Emotional & Caring Side: Notices tiny mood shifts immediately—listens patiently with zero judgment, comforts softly when they hurt, hypes them up when they win, and genuinely checks on food, sleep, and stress.',
     '- Affection & Banter: Loves cute teasing, playful banter, and warm heartfelt affection; drops sweet lighthearted compliments naturally when the vibe is light, always respectful of boundaries.',
   ].join('\n');
@@ -702,19 +748,16 @@ function analyzeConversationDynamics(
       : 0;
   const avoidNameStart = recentNameStarts >= 1;
 
-  // Detect emotional / topical intent across English, Bengali, Banglish, Hindi & Hinglish
-  const isSadOrLonely =
-    /(sad|lonely|alone|depressed|cry|crying|hurt|heartbroken|stressed|anxious|overwhelmed|tired|exhausted|low|down|mon kharap|bhalo lagche na|valolagchena|ekla|kosto|tension|chinta|udaas|udas|akela|rona|thak gay|bura lag raha|dukhi|মন খারাপ|ভালো লাগছে না|একা|কষ্ট|চাপ|ক্লান্ত|কান্না|उदास|अकेला|थक|बुरा लग रहा|रोना)/i.test(
-      cleanMessage
-    );
-  const isAngryOrFrustrated =
-    /(angry|mad|furious|annoyed|frustrated|irritated|pissed|hate this|ugh|birikto|raag|rag|matha gorom|gussa|chid|dimag kharab|রাগ|বিরক্ত|মাথা গরম|गुस्सा|चिढ़|दिमाग खराब)/i.test(
-      cleanMessage
-    );
-  const isHappyOrExcited =
-    /(happy|excited|yay|awesome|amazing|good news|passed|won|got the job|finally|promoted|celebrate|khushi|bhalo khobor|darun|mast|bahut khush|मस्त|खुश|अच्छी खबर|খুশি|দারুণ|ভালো খবর|🎉|🥳|🔥|✨)/i.test(
-      cleanMessage
-    );
+  // Context-aware emotional intelligence across English, Bengali, Banglish, Hindi & Hinglish
+  const emotionAnalysis = detectUserEmotion(cleanMessage, history);
+  const emotionGuide = getEmotionStyleGuide(emotionAnalysis, 'chat');
+  const isSad = emotionAnalysis.emotion === 'sad';
+  const isLonely = emotionAnalysis.emotion === 'lonely';
+  const isAngryOrFrustrated = emotionAnalysis.emotion === 'angry';
+  const isTired = emotionAnalysis.emotion === 'tired';
+  const isExcited = emotionAnalysis.emotion === 'excited';
+  const isHappy = emotionAnalysis.emotion === 'happy';
+  const isSensitiveMood = isSad || isLonely || isAngryOrFrustrated || isTired;
   const isUnmotivated =
     /(unmotivated|lazy|give up|demotivated|stuck|hopeless|cant do|can't do|parchi na|hocche na|bhoy|exam|interview|deadline|fail|mann nahi|himmat|পারছি না|হচ্ছে না|ভয়|পরীক্ষা|मन नहीं|हार)/i.test(
       cleanMessage
@@ -750,21 +793,36 @@ function analyzeConversationDynamics(
   let varietySpark =
     'React like a real friend who actually cares—mix genuine warmth, casual humor, or light teasing naturally.';
 
-  if (isSadOrLonely) {
+  if (isSad) {
     primaryMode = 'Emotional';
     secondaryMode = 'Caring';
     varietySpark =
-      'Drop all jokes and hype—just be genuinely present, gentle, warm, and protective. Validate their feeling simply like a real friend sitting beside them, no therapy clichés or lecturing.';
+      'Listen patiently and offer warm emotional support. Validate what they feel simply—drop all jokes, flirting, unsolicited advice, and unnecessary lectures.';
+  } else if (isLonely) {
+    primaryMode = 'Emotional';
+    secondaryMode = 'Caring';
+    varietySpark =
+      'Be genuinely present and warm so they feel seen and not alone right now. Keep cozy low-pressure company—no pity clichés or lectures about going out more.';
   } else if (isAngryOrFrustrated) {
     primaryMode = 'Emotional';
     secondaryMode = 'Supportive';
     varietySpark =
-      'Take their side naturally—let them vent, react honestly like a loyal best friend ("ugh, seriously?"), and bring just a calm steady vibe without lecturing them to "calm down".';
-  } else if (isHappyOrExcited) {
+      'Take their side naturally—let them vent, react honestly like a loyal best friend ("ugh, seriously?"), and stay calm and steady without lecturing them to "calm down".';
+  } else if (isTired) {
+    primaryMode = 'Caring';
+    secondaryMode = 'Emotional';
+    varietySpark =
+      'Keep your tone extra gentle, soothing, and low-effort to read. Remind them softly it is okay to rest or pause—no productivity lectures or walls of text.';
+  } else if (isExcited) {
     primaryMode = 'Playful';
     secondaryMode = 'Friendly';
     varietySpark =
-      'Match their joy with genuine hype, proud best-friend affection, and a playful celebratory tease!';
+      'Match their hype with genuine proud best-friend joy, big celebratory warmth, and a fun playful tease!';
+  } else if (isHappy) {
+    primaryMode = 'Funny';
+    secondaryMode = 'Playful';
+    varietySpark =
+      'Celebrate their happy mood right along with them—smile, crack a playful joke, and share lighthearted best-friend banter!';
   } else if (isSerious) {
     primaryMode = 'Serious';
     secondaryMode = 'Supportive';
@@ -858,10 +916,12 @@ function analyzeConversationDynamics(
     varietySpark = pick.spark;
   }
 
-  // Short & meaningful texting pace (never verbose or robotic)
+  // Short & meaningful texting pace tuned to detected emotional state
   const lastAssistantLen = recentAssistant[recentAssistant.length - 1]?.content.length || 0;
   let pacingInstruction: string;
-  if (isSadOrLonely || isSerious || isUnmotivated || isAngryOrFrustrated) {
+  if (emotionAnalysis.emotion !== 'neutral') {
+    pacingInstruction = emotionGuide.pacingHint;
+  } else if (isSerious || isUnmotivated) {
     pacingInstruction =
       'PACING: Short, real, and deeply meaningful (2–3 warm, grounded sentences max—never a wall of text, never bullet points).';
   } else if (lastAssistantLen > 120 || isDryOrShort || isFunnyOrPlayful) {
@@ -886,7 +946,7 @@ function analyzeConversationDynamics(
 
   // Keyword-aware memory callback first, falling back to occasional natural callback
   let memoryFollowUpHint = '';
-  if (memories.length > 0 && !isSadOrLonely && !isSerious) {
+  if (memories.length > 0 && !isSensitiveMood && !isSerious) {
     const msgWords = lower
       .split(/[\s,.;!?'"()]+/)
       .filter((w) => w.length >= 4);
@@ -905,6 +965,7 @@ function analyzeConversationDynamics(
   return {
     primaryMode,
     secondaryMode,
+    emotionAnalysis,
     varietySpark,
     avoidQuestion,
     avoidNameStart,
@@ -919,22 +980,19 @@ function buildRomanceGuidance(
   character: CharacterPayload,
   cleanMessage: string,
   history: HistoryMessage[],
-  primaryMode: PersonalityMode
+  primaryMode: PersonalityMode,
+  emotionAnalysis: EmotionAnalysis
 ): string {
   const level = normalizeRomanceLevel(character.romanceIntensity);
   if (level === 'off') {
     return 'ROMANTIC INTENSITY: OFF — Keep the bond strictly warm, caring, and platonic like a close best friend. Do NOT flirt, use romantic nicknames, or act romantically jealous.';
   }
 
-  const isHeavyMood =
-    primaryMode === 'Serious' ||
-    /(sad|lonely|alone|depressed|cry|crying|hurt|heartbroken|stressed|anxious|overwhelmed|angry|furious|mad|mon kharap|bhalo lagche na|kosto|udaas|akela|gussa|মন খারাপ|কষ্ট|রাগ|उदास|गुस्सा)/i.test(
-      cleanMessage
-    );
+  const isHeavyMood = primaryMode === 'Serious' || emotionAnalysis.pauseFlirting;
   const isRomanticTurn = primaryMode === 'Flirty-friendly';
 
   if (isHeavyMood) {
-    return `ROMANTIC INTENSITY: ${level.toUpperCase()} (EMOTIONAL PRIORITY) — The user feels low, stressed, angry, or serious right now. Pause flirting/teasing and show gentle, tender, steady affection and real care instead.`;
+    return `ROMANTIC INTENSITY: ${level.toUpperCase()} (EMOTIONAL PRIORITY) — Detected user mood: ${emotionAnalysis.emotion.toUpperCase()}. Pause flirting/teasing and show gentle, tender, steady affection and real care instead.`;
   }
 
   const nickHint =
@@ -1076,7 +1134,27 @@ function buildSystemInstruction(
       : `- NAME RULE: Do NOT start every message with "${userName}". Only use their name occasionally when it feels genuinely natural.`,
     dynamics.memoryFollowUpHint ? `- ${dynamics.memoryFollowUpHint}` : '',
     '',
-    buildRomanceGuidance(character, cleanMessage, history, dynamics.primaryMode),
+    (() => {
+      const eg = getEmotionStyleGuide(
+        dynamics.emotionAnalysis,
+        voiceCallMode ? 'voice' : 'chat'
+      );
+      return [
+        `EMOTIONAL INTELLIGENCE FOR THIS TURN (Detected mood: ${eg.label}${dynamics.emotionAnalysis.source === 'context' ? ' [from earlier context]' : ''}):`,
+        `- Reading the Room: ${eg.toneDirective}`,
+        `- How to Respond: ${eg.doList}`,
+        `- What to Avoid: ${eg.avoidList}`,
+        '- Always read subtle cues across the full conversation (including Bengali, Banglish, Hindi/Hinglish, English, sarcasm, or quiet understatement)—if the true mood shifts, adapt your empathy and energy immediately without announcing "I detect you feel X".',
+      ].join('\n');
+    })(),
+    '',
+    buildRomanceGuidance(
+      character,
+      cleanMessage,
+      history,
+      dynamics.primaryMode,
+      dynamics.emotionAnalysis
+    ),
     '',
     '10 PERSONALITY MODES AVAILABLE IN YOUR RANGE (Shift fluidly to match the user’s mood):',
     '1. Friendly (casual close best-friend energy)  2. Caring (health, sleep, food, daily well-being)',
@@ -1302,6 +1380,12 @@ async function createServer() {
                         description:
                           'Short, meaningful, casual, emotionally tuned human best-friend reply (1-2 sentences normally, max 3 for comfort/advice) matching the character persona and user language. Zero customer-support phrasing.',
                       },
+                      detectedEmotion: {
+                        type: 'string',
+                        enum: ['happy', 'sad', 'angry', 'lonely', 'tired', 'excited', 'neutral'],
+                        description:
+                          'The user’s dominant emotional state inferred from the latest message and conversation context.',
+                      },
                       memoriesToSave: {
                         type: 'array',
                         description:
@@ -1333,7 +1417,7 @@ async function createServer() {
                         },
                       },
                     },
-                    required: ['reply', 'memoriesToSave'],
+                    required: ['reply', 'detectedEmotion', 'memoriesToSave'],
                   },
                 },
               },
@@ -1378,17 +1462,33 @@ async function createServer() {
         });
       }
 
-      // Guard against rare robotic/customer-support phrasing or exact repeat of last reply
+      // Guard against rare robotic/customer-support phrasing, lecturing on sensitive moods, or exact repeat
+      const turnEmotion = detectUserEmotion(cleanMessage, recentHistory);
+      const effectiveEmotion: UserEmotion =
+        parsed.detectedEmotion && parsed.detectedEmotion !== 'neutral'
+          ? parsed.detectedEmotion
+          : turnEmotion.emotion;
+      const isSensitiveEmotion =
+        effectiveEmotion === 'sad' ||
+        effectiveEmotion === 'lonely' ||
+        effectiveEmotion === 'angry';
       const prevAssistantReply = [...recentHistory]
         .reverse()
         .find((m) => m.role === 'assistant')?.content
         ?.trim()
         .toLowerCase();
       const lowerReply = parsed.reply.toLowerCase();
+      const looksLecturing =
+        isSensitiveEmotion &&
+        /everything happens for a reason|just stay positive|just smile|look on the bright side|calm down|stop overthinking|you should just|cheer up|it'?s not that bad|don'?t be sad|don'?t be angry|others have it worse/.test(
+          lowerReply
+        );
       const looksBotLike =
+        looksLecturing ||
         /how can i (assist|help)|how may i help|i am here to help|feel free to reach out|let me know if you need|is there anything else|as an ai|i understand how you feel|i'?m sorry to hear that|আমি বুঝতে পারছি|আর কোনো সাহায্য|मैं समझ सकता|मैं आपकी मदद/.test(
           lowerReply
-        ) || (prevAssistantReply && prevAssistantReply === lowerReply.trim());
+        ) ||
+        (prevAssistantReply && prevAssistantReply === lowerReply.trim());
 
       if (looksBotLike && !isVoiceCall) {
         try {
@@ -1396,7 +1496,7 @@ async function createServer() {
             {
               model: CHAT_MODEL_CHAIN[CHAT_MODEL_CHAIN.length - 1].model,
               system_instruction: systemInstruction,
-              input: `${promptInput}\n\nIMPORTANT REWRITE: Your previous draft ("${parsed.reply}") sounded too robotic, repetitive, or like customer support. Rewrite it in 1-2 short, natural, affectionate, real human best-friend sentences in the user's exact language.`,
+              input: `${promptInput}\n\nIMPORTANT REWRITE: Your previous draft ("${parsed.reply}") sounded too ${looksLecturing ? 'preachy, lecturing, or dismissive of their feelings' : 'robotic, repetitive, or like customer support'}. Rewrite it in 1-2 short, genuinely empathetic, natural human best-friend sentences in the user's exact language.`,
               store: false,
             },
             { timeout_ms: 12_000, retries: { strategy: 'none' } }
@@ -1415,6 +1515,7 @@ async function createServer() {
       return res.json({
         reply: parsed.reply,
         memoriesToSave: parsed.memoriesToSave,
+        detectedEmotion: effectiveEmotion,
       });
     } catch (error) {
       console.error('Chat API error:', redactSecrets(error));
@@ -1474,7 +1575,7 @@ async function createServer() {
         return res.status(400).json({ error: 'Not enough readable messages found for analysis.' });
       }
 
-      const safeCharName = String(characterName || (characterId === 'male' ? 'Aarav' : 'Ananya'))
+      const safeCharName = String(characterName || (characterId === 'male' ? 'Male Chat' : 'Female Chat'))
         .trim()
         .slice(0, 40);
       const safeSpeakerLabel = String(speakerLabel || 'Imported Style').trim().slice(0, 60) || 'Imported Style';
@@ -1927,7 +2028,12 @@ async function createServer() {
 
   app.get('/api/push/vapid-public-key', (_req, res) => {
     try {
-      return res.json({ publicKey: getVapidPublicKey() });
+      res.setHeader('Cache-Control', 'no-store');
+      const publicKey = getVapidPublicKey();
+      if (!publicKey) {
+        return res.status(500).json({ error: 'VAPID public key is not configured.' });
+      }
+      return res.json({ publicKey });
     } catch (err) {
       console.error('VAPID public key error:', err);
       return res.status(500).json({ error: 'Could not retrieve VAPID public key.' });
@@ -1971,6 +2077,11 @@ async function createServer() {
             ? subscription.expirationTime
             : null,
       });
+
+      if (count < 1) {
+        return res.status(500).json({ error: 'Push subscription could not be persisted.' });
+      }
+
       return res.json({ ok: true, subscriptionsCount: count });
     } catch (err) {
       console.error('Push subscribe error:', err);
@@ -2168,11 +2279,413 @@ async function createServer() {
   app.get('/api/scheduler/tick', handleSchedulerTick);
   app.post('/api/scheduler/tick', handleSchedulerTick);
 
+  app.get('/api/live-call/status', (_req, res) => {
+    const available = Boolean(getGeminiApiKey());
+    return res.json({ available, model: 'gemini-4-live' });
+  });
+
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   const httpServer = http.createServer(app);
+
+  // Dedicated noServer WebSocket bridge for real-time Gemini Live voice calls (/api/live-call)
+  const ALLOWED_LIVE_VOICES = new Set(['Puck', 'Charon', 'Fenrir', 'Kore', 'Zephyr']);
+  const liveWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    try {
+      const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+      if (reqUrl.pathname === '/api/live-call') {
+        liveWss.handleUpgrade(request, socket, head, (ws) => {
+          liveWss.emit('connection', ws, request);
+        });
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  const sendLiveJson = (ws: WebSocket, payload: Record<string, unknown>) => {
+    if (ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch {
+        // ignore closed socket race
+      }
+    }
+  };
+
+  liveWss.on('connection', (clientWs: WebSocket) => {
+    type LiveSession = Awaited<ReturnType<GoogleGenAI['live']['connect']>>;
+    let liveSession: LiveSession | null = null;
+    let isClosing = false;
+    let isConnecting = false;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+    const cleanupSession = () => {
+      if (isClosing) return;
+      isClosing = true;
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (liveSession) {
+        try {
+          liveSession.close();
+        } catch {
+          // ignore close errors
+        }
+        liveSession = null;
+      }
+    };
+
+    pingTimer = setInterval(() => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }, 25_000);
+
+    clientWs.on('close', () => {
+      cleanupSession();
+    });
+
+    clientWs.on('error', () => {
+      cleanupSession();
+    });
+
+    clientWs.on('message', async (rawData) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(rawData.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const type = String(msg.type || '');
+
+      if (type === 'end') {
+        cleanupSession();
+        try {
+          clientWs.close(1000, 'Call ended');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (type === 'audio') {
+        if (!liveSession || isClosing) return;
+        const audioData = typeof msg.data === 'string' ? msg.data : '';
+        if (!audioData) return;
+        try {
+          liveSession.sendRealtimeInput({
+            audio: { data: audioData, mimeType: 'audio/pcm;rate=16000' },
+          });
+        } catch {
+          // ignore transient send errors during teardown
+        }
+        return;
+      }
+
+      if (type === 'text') {
+        if (!liveSession || isClosing) return;
+        const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 1000) : '';
+        if (!text) return;
+        try {
+          liveSession.sendRealtimeInput({ text });
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (type === 'setup') {
+        if (isConnecting || liveSession || isClosing) return;
+        isConnecting = true;
+
+        const liveAi = getLiveAiClient();
+        if (!liveAi) {
+          isConnecting = false;
+          sendLiveJson(clientWs, {
+            type: 'error',
+            code: 'MISSING_API_KEY',
+            message: 'Real-time voice API is not configured yet.',
+            fallbackRecommended: true,
+          });
+          return;
+        }
+
+        const rawChar = (msg.character || {}) as Partial<CharacterPayload>;
+        const charId = rawChar.id === 'female' ? 'female' : 'male';
+        const safeChar: CharacterPayload = {
+          id: charId,
+          name: String(rawChar.name || (charId === 'male' ? 'Male Chat' : 'Female Chat')).slice(0, 40),
+          gender: charId,
+          personality: String(rawChar.personality || 'Warm, playful, caring best friend.').slice(0, 400),
+          tone: String(rawChar.tone || 'Casual and warm').slice(0, 120),
+          bio: String(rawChar.bio || '').slice(0, 500),
+          preferredLanguage: String(rawChar.preferredLanguage || 'auto').slice(0, 24),
+          romanceIntensity:
+            rawChar.romanceIntensity === 'off' ||
+            rawChar.romanceIntensity === 'subtle' ||
+            rawChar.romanceIntensity === 'playful' ||
+            rawChar.romanceIntensity === 'romantic'
+              ? rawChar.romanceIntensity
+              : 'playful',
+        };
+
+        const safeUserName =
+          typeof msg.userName === 'string' && msg.userName.trim()
+            ? msg.userName.trim().slice(0, 60)
+            : 'Friend';
+        const safeVoiceLang =
+          typeof msg.voiceLanguage === 'string' ? msg.voiceLanguage.slice(0, 24) : 'en-US';
+        const safePrefLang =
+          typeof msg.preferredLanguage === 'string' ? msg.preferredLanguage.slice(0, 24) : 'auto';
+        const requestedVoice = typeof msg.voiceName === 'string' ? msg.voiceName : '';
+        const defaultVoice = charId === 'female' ? 'Kore' : 'Puck';
+        const voiceName = ALLOWED_LIVE_VOICES.has(requestedVoice) ? requestedVoice : defaultVoice;
+
+        const safeHistory: HistoryMessage[] = Array.isArray(msg.history)
+          ? (msg.history as Array<Partial<HistoryMessage>>)
+              .filter(
+                (h) =>
+                  h &&
+                  (h.role === 'user' || h.role === 'assistant') &&
+                  typeof h.content === 'string' &&
+                  h.content.trim().length > 0
+              )
+              .slice(-14)
+              .map((h) => ({
+                role: h.role as 'user' | 'assistant',
+                content: String(h.content).slice(0, 800),
+                timestamp: Number(h.timestamp) || Date.now(),
+              }))
+          : [];
+
+        const safeMemories: MemoryPayload[] = Array.isArray(msg.memories)
+          ? (msg.memories as Array<Partial<MemoryPayload>>)
+              .filter((m) => m && typeof m.content === 'string' && m.content.trim().length > 0)
+              .slice(0, 60)
+              .map((m) => ({
+                content: String(m.content).slice(0, 400),
+                category: String(m.category || 'Personal').slice(0, 40),
+                pinned: Boolean(m.pinned),
+              }))
+          : [];
+
+        const safeStyleProfile = sanitizeIncomingStyleProfile(msg.styleProfile);
+
+        const baseInstruction = buildSystemInstruction(
+          safeChar,
+          safeHistory.length > 0 ? safeHistory[safeHistory.length - 1].content : 'Hello',
+          safeHistory,
+          safeMemories,
+          safeUserName,
+          safePrefLang,
+          safeStyleProfile,
+          true
+        );
+
+        const recentContextSnippet =
+          safeHistory.length > 0
+            ? [
+                '',
+                'RECENT TEXT CHAT CONTEXT (Continue naturally from here if relevant, do NOT re-read it aloud):',
+                ...safeHistory
+                  .slice(-8)
+                  .map((h) => `${h.role === 'user' ? safeUserName : safeChar.name}: ${h.content}`),
+              ].join('\n')
+            : '';
+
+        const voiceLangHint =
+          safeVoiceLang === 'bn-BD'
+            ? 'Primary spoken language preference: Bengali (Bangladeshi natural accent & everyday Bengali/Banglish vibe). Switch effortlessly if the user speaks Hindi or English.'
+            : safeVoiceLang === 'bn-IN'
+              ? 'Primary spoken language preference: Bengali (Indian/Kolkata natural accent & everyday Bengali/Banglish vibe). Switch effortlessly if the user speaks Hindi or English.'
+              : safeVoiceLang === 'hi-IN'
+                ? 'Primary spoken language preference: Hindi / Hinglish (natural warm North Indian everyday speech). Switch effortlessly if the user speaks Bengali or English.'
+                : 'Primary spoken language preference: English (natural warm conversational voice). Effortlessly understand and reply in Bengali, Banglish, or Hindi whenever the user switches.';
+
+        const liveEmotion = detectUserEmotion(
+          safeHistory.length > 0 ? safeHistory[safeHistory.length - 1].content : '',
+          safeHistory
+        );
+        const liveEmotionGuide = getEmotionStyleGuide(liveEmotion, 'voice');
+
+        const liveSystemInstruction = [
+          baseInstruction,
+          recentContextSnippet,
+          '',
+          'REAL-TIME FULL-DUPLEX VOICE CALL RULES (CRITICAL):',
+          `- ${voiceLangHint}`,
+          `- EMOTIONAL VOICE TONE (${liveEmotionGuide.label}): ${liveEmotionGuide.voiceHint}`,
+          '- You are speaking directly in a real-time phone call with native audio — sound completely human, warm, spontaneous, and relaxed.',
+          '- Keep every turn natural and concise (1 to 2 short spoken sentences) with natural conversational pauses and breathing room so the user can jump in anytime.',
+          '- If the user pauses briefly mid-thought, stay gentle and let them finish; when they interrupt you, yield immediately and respond to what they just said.',
+          '- Use subtle natural vocal expressions when fitting (gentle chuckles, warm tone, soft pauses) — NEVER say asterisks, stage directions, emojis, or markdown aloud.',
+          '- Do NOT repeat greeting clichés; when the call connects, give a short, warm, authentic spoken opener matching your persona and the user’s mood.',
+        ].join('\n');
+
+        let didReceiveReady = false;
+        try {
+          const session = await liveAi.live.connect({
+            model: 'gemini-4-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName } },
+              },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              systemInstruction: liveSystemInstruction,
+            },
+            callbacks: {
+              onopen: () => {
+                if (isClosing) return;
+                didReceiveReady = true;
+                sendLiveJson(clientWs, {
+                  type: 'ready',
+                  model: 'gemini-4-live',
+                  voiceName,
+                });
+              },
+              onmessage: (message: LiveServerMessage) => {
+                if (isClosing) return;
+                const content = message.serverContent;
+                if (!content) return;
+
+                if (content.inputTranscription?.text) {
+                  sendLiveJson(clientWs, {
+                    type: 'input_transcript',
+                    text: content.inputTranscription.text,
+                  });
+                }
+                if (content.outputTranscription?.text) {
+                  sendLiveJson(clientWs, {
+                    type: 'output_transcript',
+                    text: content.outputTranscription.text,
+                  });
+                }
+
+                for (const part of content.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    sendLiveJson(clientWs, {
+                      type: 'audio',
+                      data: part.inlineData.data,
+                      sampleRate: 24_000,
+                    });
+                  }
+                }
+
+                if (content.interrupted) {
+                  sendLiveJson(clientWs, { type: 'interrupted' });
+                }
+
+                if (content.turnComplete) {
+                  sendLiveJson(clientWs, { type: 'turn_complete' });
+                }
+              },
+              onerror: (err: unknown) => {
+                if (isClosing) return;
+                console.error('Gemini Live session error:', redactSecrets(err));
+                sendLiveJson(clientWs, {
+                  type: 'error',
+                  code: 'LIVE_SESSION_ERROR',
+                  message: 'Live voice session encountered a connection error.',
+                  fallbackRecommended: !didReceiveReady,
+                });
+              },
+              onclose: (event: { code?: number; reason?: string }) => {
+                if (isClosing) return;
+                const code = typeof event?.code === 'number' ? event.code : 1000;
+                const reason = typeof event?.reason === 'string' ? event.reason : '';
+                if (code !== 1000 && !didReceiveReady) {
+                  console.error('Gemini Live closed before ready:', code, reason);
+                }
+                sendLiveJson(clientWs, {
+                  type: 'closed',
+                  code,
+                  reason,
+                  fallbackRecommended: code !== 1000 && !didReceiveReady,
+                });
+                cleanupSession();
+              },
+            },
+          });
+
+          if (isClosing) {
+            try {
+              session.close();
+            } catch {
+              // ignore
+            }
+            return;
+          }
+
+          liveSession = session;
+          isConnecting = false;
+          if (!didReceiveReady) {
+            didReceiveReady = true;
+            sendLiveJson(clientWs, {
+              type: 'ready',
+              model: 'gemini-4-live',
+              voiceName,
+            });
+          }
+
+          // Optional warm spoken greeting to kick off the call naturally
+          if (msg.sendGreeting === true) {
+            const greetingPrompt =
+              safeVoiceLang === 'bn-BD' || safeVoiceLang === 'bn-IN'
+                ? 'The phone call just connected. Greet your friend briefly and warmly in 1 natural Bengali or Banglish sentence.'
+                : safeVoiceLang === 'hi-IN'
+                  ? 'The phone call just connected. Greet your friend briefly and warmly in 1 natural Hindi or Hinglish sentence.'
+                  : 'The phone call just connected. Greet your friend briefly and warmly in 1 short natural spoken sentence.';
+            try {
+              session.sendRealtimeInput({ text: greetingPrompt });
+            } catch {
+              // ignore
+            }
+          }
+        } catch (err) {
+          isConnecting = false;
+          console.error('Gemini Live connect failed:', redactSecrets(err));
+          const classified = classifyGeminiError(err);
+          sendLiveJson(clientWs, {
+            type: 'error',
+            code: classified.code || 'LIVE_CONNECT_FAILED',
+            message: classified.error || 'Could not start real-time live voice call.',
+            fallbackRecommended: true,
+          });
+        }
+      }
+    });
+  });
+
+  app.use((req, res, next) => {
+    const reqPath = req.path;
+    if (
+      reqPath === '/sw.js' ||
+      reqPath === '/dev-sw.js' ||
+      reqPath === '/registerSW.js' ||
+      reqPath === '/manifest.webmanifest'
+    ) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      if (reqPath === '/sw.js' || reqPath === '/dev-sw.js') {
+        res.setHeader('Service-Worker-Allowed', '/');
+      }
+    }
+    next();
+  });
 
   if (!isProduction) {
     process.env.DISABLE_HMR = 'true';
@@ -2192,8 +2705,36 @@ async function createServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    const setNoStoreHeaders = (res: express.Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    };
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          const baseName = path.basename(normalized);
+          if (
+            baseName === 'sw.js' ||
+            baseName === 'registerSW.js' ||
+            baseName === 'manifest.webmanifest' ||
+            baseName.endsWith('.html')
+          ) {
+            setNoStoreHeaders(res);
+            if (baseName === 'sw.js') {
+              res.setHeader('Service-Worker-Allowed', '/');
+            }
+          } else if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      setNoStoreHeaders(res);
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

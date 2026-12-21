@@ -82,11 +82,11 @@ export const GEMINI_VOICE_OPTIONS: Array<{
   genderHint: 'male' | 'female';
   tone: string;
 }> = [
-  { value: 'Puck', label: 'Puck — Warm & Playful', genderHint: 'male', tone: 'Natural male friend' },
-  { value: 'Charon', label: 'Charon — Calm & Deep', genderHint: 'male', tone: 'Grounded male voice' },
-  { value: 'Fenrir', label: 'Fenrir — Energetic & Bold', genderHint: 'male', tone: 'Lively male voice' },
-  { value: 'Kore', label: 'Kore — Soft & Expressive', genderHint: 'female', tone: 'Natural female friend' },
-  { value: 'Zephyr', label: 'Zephyr — Bright & Friendly', genderHint: 'female', tone: 'Light female voice' },
+  { value: 'Puck', label: 'Puck — Warm & Playful', genderHint: 'male', tone: 'Warm natural voice' },
+  { value: 'Charon', label: 'Charon — Calm & Deep', genderHint: 'male', tone: 'Grounded calm voice' },
+  { value: 'Fenrir', label: 'Fenrir — Energetic & Bold', genderHint: 'male', tone: 'Lively bold voice' },
+  { value: 'Kore', label: 'Kore — Soft & Expressive', genderHint: 'female', tone: 'Soft expressive voice' },
+  { value: 'Zephyr', label: 'Zephyr — Bright & Friendly', genderHint: 'female', tone: 'Bright friendly voice' },
 ];
 
 export interface VoicePreferences {
@@ -100,8 +100,8 @@ export interface VoicePreferences {
   voiceUriByChar: Record<CharacterId, string | null>;
 }
 
-export type ThemeSurfacePreset = 'obsidian' | 'void' | 'velvet';
-export type ThemeAccentPreset = 'neon-purple' | 'electric-violet' | 'royal-orchid' | 'amethyst';
+export type ThemeSurfacePreset = 'midnight-neon' | 'obsidian' | 'void' | 'velvet';
+export type ThemeAccentPreset = 'neon-purple' | 'violet-pink' | 'electric-violet' | 'royal-orchid' | 'amethyst';
 export type ThemeGlowLevel = 'subtle' | 'balanced' | 'vivid';
 
 export interface DarkThemePreferences {
@@ -117,9 +117,10 @@ export const THEME_SURFACE_OPTIONS: Array<{
   bgHex: string;
   deepHex: string;
 }> = [
+  { value: 'midnight-neon', label: 'Midnight Aurora', bgHex: '#060516', deepHex: '#180B36' },
   { value: 'obsidian', label: 'Pure Black', bgHex: '#050505', deepHex: '#18052B' },
-  { value: 'void', label: 'Midnight Void', bgHex: '#020106', deepHex: '#140424' },
-  { value: 'velvet', label: 'Dark Plum', bgHex: '#090311', deepHex: '#21073A' },
+  { value: 'void', label: 'Midnight Void', bgHex: '#030310', deepHex: '#12082E' },
+  { value: 'velvet', label: 'Dark Plum', bgHex: '#0A0416', deepHex: '#23093E' },
 ];
 
 export const THEME_ACCENT_OPTIONS: Array<{
@@ -129,10 +130,11 @@ export const THEME_ACCENT_OPTIONS: Array<{
   brightHex: string;
   rgb: string;
 }> = [
-  { value: 'neon-purple', label: 'Neon Purple', accentHex: '#A855F7', brightHex: '#C084FC', rgb: '168, 85, 247' },
-  { value: 'electric-violet', label: 'Electric Violet', accentHex: '#8B5CF6', brightHex: '#A78BFA', rgb: '139, 92, 246' },
-  { value: 'royal-orchid', label: 'Royal Orchid', accentHex: '#C084FC', brightHex: '#E9D5FF', rgb: '192, 132, 252' },
-  { value: 'amethyst', label: 'Deep Amethyst', accentHex: '#9333EA', brightHex: '#C084FC', rgb: '147, 51, 234' },
+  { value: 'neon-purple', label: 'Violet Pink', accentHex: '#A855F7', brightHex: '#F472B6', rgb: '168, 85, 247' },
+  { value: 'violet-pink', label: 'Neon Pink', accentHex: '#EC4899', brightHex: '#F472B6', rgb: '236, 72, 153' },
+  { value: 'electric-violet', label: 'Electric Indigo', accentHex: '#8B5CF6', brightHex: '#C084FC', rgb: '139, 92, 246' },
+  { value: 'royal-orchid', label: 'Royal Orchid', accentHex: '#C084FC', brightHex: '#F5D0FE', rgb: '192, 132, 252' },
+  { value: 'amethyst', label: 'Deep Amethyst', accentHex: '#9333EA', brightHex: '#E879F9', rgb: '147, 51, 234' },
 ];
 
 export type NotificationFrequency = 'hourly' | 'low' | 'balanced' | 'frequent';

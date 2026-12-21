@@ -99,27 +99,27 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-md p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#040310]/80 backdrop-blur-md p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`${character.name} profile settings`}
     >
-      <div className="w-full sm:max-w-lg max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-3xl border border-[#A855F7]/35 bg-[#0A0312] shadow-[0_0_60px_-10px_rgba(168,85,247,0.45)] overflow-hidden">
-        <div className="sm:hidden w-10 h-1.5 bg-[#A855F7]/40 rounded-full mx-auto mt-3 shrink-0" />
+      <div className="w-full sm:max-w-lg max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-3xl border border-[#F472B6]/30 bg-gradient-to-b from-[#120F33] via-[#12082A] to-[#080518] shadow-[0_24px_80px_-14px_rgba(236,72,153,0.42),0_0_40px_-12px_rgba(99,102,241,0.35)] overflow-hidden animate-sheet-in">
+        <div className="sm:hidden w-10 h-1.5 bg-[#F472B6]/45 rounded-full mx-auto mt-3 shrink-0" />
 
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[#A855F7]/20 shrink-0">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[#818CF8]/20 bg-[#0D0A28]/70 shrink-0">
           <div>
-            <h3 className="font-display text-lg font-bold text-white">
-              {character.id === 'male' ? 'Male Best Friend' : 'Female Best Friend'} Settings
+            <h3 className="font-display text-lg font-bold rira-gradient-text">
+              {character.id === 'male' ? 'Male Chat' : 'Female Chat'} Profile
             </h3>
             <p className="text-xs text-[#C4B5FD]">
-              Customize avatar, name, personality, and language
+              Customize avatar, name, personality, romance vibe, and language
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#C4B5FD] hover:bg-[#18052B] hover:text-white transition-colors"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#D4C6FC] hover:bg-[#1E1448] hover:text-white transition-colors"
             aria-label="Close profile settings"
           >
             <X className="w-5 h-5" />
@@ -127,7 +127,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-5 space-y-5">
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-4 rounded-2xl border border-[#818CF8]/20 bg-gradient-to-r from-[#1A1344]/60 via-[#250F45]/50 to-[#3B0D44]/35 p-4">
             <CharacterAvatar
               character={previewChar}
               size="lg"
@@ -176,34 +176,34 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 maxLength={FIELD_LIMITS.CHARACTER_NAME_MAX}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl border border-[#A855F7]/30 bg-[#050505] px-3.5 text-sm text-white focus:outline-none focus:border-[#A855F7]"
+                className="w-full min-h-[44px] rounded-xl border border-[#818CF8]/30 bg-[#070618]/90 px-3.5 text-sm text-white focus:outline-none focus:border-[#F472B6] focus:ring-2 focus:ring-[#EC4899]/25 transition-all"
               />
             </label>
 
             <label className="block">
-              <span className="block text-xs font-medium text-[#C4B5FD] mb-1.5">Online Status</span>
+              <span className="block text-xs font-medium text-[#D4C6FC] mb-1.5">Online Status</span>
               <input
                 type="text"
                 maxLength={FIELD_LIMITS.STATUS_TEXT_MAX}
                 value={statusText}
                 onChange={(e) => setStatusText(e.target.value)}
                 placeholder="Online"
-                className="w-full min-h-[44px] rounded-xl border border-[#A855F7]/30 bg-[#050505] px-3.5 text-sm text-white focus:outline-none focus:border-[#A855F7]"
+                className="w-full min-h-[44px] rounded-xl border border-[#818CF8]/30 bg-[#070618]/90 px-3.5 text-sm text-white focus:outline-none focus:border-[#F472B6] focus:ring-2 focus:ring-[#EC4899]/25 transition-all"
               />
             </label>
           </div>
 
           <label className="block">
-            <span className="block text-xs font-medium text-[#C4B5FD] mb-1.5">
+            <span className="block text-xs font-medium text-[#D4C6FC] mb-1.5">
               Reply Language Preference
             </span>
             <select
               value={preferredLanguage}
               onChange={(e) => setPreferredLanguage(e.target.value as PreferredLanguage)}
-              className="w-full min-h-[44px] rounded-xl border border-[#A855F7]/30 bg-[#050505] px-3.5 text-sm text-white focus:outline-none focus:border-[#A855F7]"
+              className="w-full min-h-[44px] rounded-xl border border-[#818CF8]/30 bg-[#070618]/90 px-3.5 text-sm text-white focus:outline-none focus:border-[#F472B6] focus:ring-2 focus:ring-[#EC4899]/25 transition-all"
             >
               {LANGUAGE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value} className="bg-[#0A0312] text-white">
+                <option key={opt.value} value={opt.value} className="bg-[#0D0A28] text-white">
                   {opt.label} — {opt.hint}
                 </option>
               ))}
@@ -212,7 +212,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
           <div className="space-y-2">
             <span className="block text-xs font-medium text-[#C4B5FD]">
-              Quick Personality Presets ({character.id === 'male' ? 'Male Friend' : 'Female Friend'})
+              Quick Personality Presets ({character.id === 'male' ? 'Male Chat' : 'Female Chat'})
             </span>
             <div className="flex flex-wrap gap-2">
               {(character.id === 'male'
@@ -301,10 +301,10 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                     key={opt.value}
                     type="button"
                     onClick={() => setRomanceIntensity(opt.value)}
-                    className={`min-h-[40px] px-2 rounded-xl border text-xs font-semibold transition-all ${
+                    className={`min-h-[42px] px-2 rounded-xl border text-xs font-semibold transition-all active:scale-[0.97] ${
                       selected
-                        ? 'border-[#C084FC] bg-[#24073E] text-white shadow-[0_0_12px_rgba(192,132,252,0.28)]'
-                        : 'border-[#A855F7]/25 bg-[#050505] text-[#A998C9] hover:border-[#A855F7]/55 hover:text-white'
+                        ? 'border-[#F472B6]/75 bg-gradient-to-br from-[#312E81]/90 via-[#581C87]/90 to-[#831843]/90 text-white shadow-[0_0_16px_-3px_rgba(236,72,153,0.45)]'
+                        : 'border-[#818CF8]/25 bg-[#070618]/80 text-[#B4A7DB] hover:border-[#C084FC]/60 hover:text-white'
                     }`}
                   >
                     {opt.label}
@@ -312,7 +312,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 );
               })}
             </div>
-            <p className="text-[11px] text-[#A998C9]">
+            <p className="text-[11px] text-[#A99ED4]">
               {ROMANCE_INTENSITY_OPTIONS.find((o) => o.value === romanceIntensity)?.description}
             </p>
           </div>
@@ -425,11 +425,11 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
             </div>
           </div>
 
-          <div className="sticky bottom-0 pt-3 pb-1 bg-[#0A0312] flex items-center gap-3">
+          <div className="sticky bottom-0 pt-3 pb-1 bg-gradient-to-t from-[#080518] via-[#080518] to-transparent flex items-center gap-3">
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 min-h-[48px] rounded-2xl border border-[#A855F7]/30 bg-[#140524] text-sm font-medium text-[#E9D5FF] hover:bg-[#18052B] transition-colors"
+              className="flex-1 min-h-[48px] rounded-2xl border border-[#818CF8]/30 bg-[#120E30] text-sm font-medium text-[#E9D5FF] hover:bg-[#1C1546] transition-all active:scale-[0.98]"
             >
               Cancel
             </button>

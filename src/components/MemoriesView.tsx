@@ -119,7 +119,7 @@ export const MemoriesView: React.FC<MemoriesViewProps> = ({
           </p>
         </div>
 
-        {/* Character Switcher */}
+        {/* Switch between Male Chat and Female Chat memory vaults */}
         <div className="flex items-center gap-2 rounded-2xl bg-[#10031C] border border-[#A855F7]/25 p-1.5 self-start max-w-full overflow-x-auto">
           {(['male', 'female'] as CharacterId[]).map((cid) => {
             const c = characters[cid];
@@ -136,7 +136,7 @@ export const MemoriesView: React.FC<MemoriesViewProps> = ({
                 }`}
               >
                 <CharacterAvatar character={c} size="sm" />
-                <span>{c.name}</span>
+                <span>{cid === 'male' ? 'Male Chat' : 'Female Chat'}</span>
                 <span className="font-mono-num opacity-80">
                   ({(memoriesByChar[cid] || []).length})
                 </span>

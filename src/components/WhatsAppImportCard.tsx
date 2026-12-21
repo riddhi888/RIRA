@@ -174,7 +174,7 @@ export const WhatsAppImportCard: React.FC<WhatsAppImportCardProps> = ({
               WhatsApp Chat Style Import
             </h2>
             <p className="mt-0.5 text-sm text-[#C4B5FD]">
-              Upload an exported WhatsApp <code className="text-[#E9D5FF]">.txt</code> chat file to personalize how each friend talks—without ever copying chats as fixed replies.
+              Upload an exported WhatsApp <code className="text-[#E9D5FF]">.txt</code> chat file to personalize how each chat talks—without ever copying chats as fixed replies.
             </p>
           </div>
         </div>
@@ -189,7 +189,7 @@ export const WhatsAppImportCard: React.FC<WhatsAppImportCardProps> = ({
         </p>
       </div>
 
-      {/* Character Selector Tabs */}
+      {/* Selector Tabs for Male Chat & Female Chat */}
       <div className="grid grid-cols-2 gap-3">
         {(['male', 'female'] as CharacterId[]).map((cid) => {
           const char = characters[cid];
@@ -208,7 +208,9 @@ export const WhatsAppImportCard: React.FC<WhatsAppImportCardProps> = ({
             >
               <CharacterAvatar character={char} size="sm" showOnlineIndicator />
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-white truncate">{char.name}</div>
+                <div className="text-sm font-semibold text-white truncate">
+                  {cid === 'male' ? 'Male Chat' : 'Female Chat'}
+                </div>
                 <div className="text-[11px] text-[#A998C9] truncate">
                   {prof
                     ? prof.enabled

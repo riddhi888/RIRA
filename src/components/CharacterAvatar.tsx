@@ -40,7 +40,7 @@ export const CharacterAvatar: React.FC<CharacterAvatarProps> = ({
   return (
     <div className="relative inline-flex shrink-0">
       <div
-        className={`${sizeClasses} relative overflow-hidden bg-[#18052B] border border-[#A855F7]/45 neon-avatar-ring flex items-center justify-center`}
+        className={`${sizeClasses} relative overflow-hidden bg-[#110D2E] border border-[#F472B6]/35 neon-avatar-ring flex items-center justify-center transition-transform duration-200`}
       >
         {character.photoDataUrl ? (
           <img
@@ -50,15 +50,15 @@ export const CharacterAvatar: React.FC<CharacterAvatarProps> = ({
             className="w-full h-full object-cover"
           />
         ) : (
-          <div className="flex flex-col items-center justify-center w-full h-full bg-gradient-to-br from-[#240942] via-[#18052B] to-[#08030F] text-[#C084FC] select-none">
+          <div className="flex flex-col items-center justify-center w-full h-full bg-gradient-to-br from-[#1E1B4B] via-[#2E1065] to-[#4A044E] text-[#F5D0FE] select-none">
             {size === 'sm' || size === 'md' ? (
               <span className="font-display font-semibold text-sm tracking-wide">
                 {initials || <User className={iconSizes} />}
               </span>
             ) : (
               <>
-                <User className={`${iconSizes} opacity-80`} />
-                <span className="mt-1 text-[11px] font-medium text-[#C4B5FD]/85">
+                <User className={`${iconSizes} opacity-85 text-[#F472B6]`} />
+                <span className="mt-1 text-[11px] font-medium text-[#E9D5FF]/90">
                   Upload Photo
                 </span>
               </>
@@ -72,10 +72,10 @@ export const CharacterAvatar: React.FC<CharacterAvatarProps> = ({
             onClick={onUploadClick}
             title={`Upload photo for ${character.name}`}
             aria-label={`Upload photo for ${character.name}`}
-            className="absolute inset-0 flex items-end justify-end p-2 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-90 hover:opacity-100 transition-opacity cursor-pointer"
+            className="absolute inset-0 flex items-end justify-end p-2 bg-gradient-to-t from-[#060516]/80 via-transparent to-transparent opacity-90 hover:opacity-100 transition-opacity cursor-pointer"
           >
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#18052B]/90 border border-[#A855F7]/60 text-[#F5F3FF] shadow-lg">
-              <Camera className="w-4 h-4 text-[#C084FC]" />
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#120D2D]/90 border border-[#F472B6]/55 text-[#F5F3FF] shadow-[0_4px_14px_rgba(236,72,153,0.35)]">
+              <Camera className="w-4 h-4 text-[#F472B6]" />
             </span>
           </button>
         )}
@@ -84,7 +84,7 @@ export const CharacterAvatar: React.FC<CharacterAvatarProps> = ({
       {showOnlineIndicator && (
         <span
           aria-hidden="true"
-          className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full bg-[#22C55E] ring-2 ring-[#050505] shadow-[0_0_10px_rgba(34,197,94,0.8)]"
+          className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full bg-[#22C55E] ring-2 ring-[#070616] shadow-[0_0_10px_rgba(34,197,94,0.85)]"
         />
       )}
     </div>

@@ -21,11 +21,14 @@ import {
   type CharacterProfile,
   type ChatMessage,
   type GeminiVoiceName,
+  type MemoryItem,
   type UserSettings,
   type VoiceEngine,
   type VoiceLanguage,
   type VoicePreferences,
+  type WhatsAppStyleProfile,
 } from '../types';
+import { useGeminiLiveCall } from '../liveCall';
 import {
   useCallAudioMonitor,
   useSpeechRecognitionInput,
@@ -38,6 +41,8 @@ interface VoiceCallViewProps {
   activeCharacterId: CharacterId;
   characters: Record<CharacterId, CharacterProfile>;
   messages: ChatMessage[];
+  memories?: MemoryItem[];
+  styleProfile?: WhatsAppStyleProfile | null;
   settings: UserSettings;
   voicePrefs: VoicePreferences;
   isThinking: boolean;
@@ -48,6 +53,11 @@ interface VoiceCallViewProps {
     text: string,
     options?: { voiceCallMode?: boolean }
   ) => Promise<ChatMessage | null | void>;
+  onRecordVoiceTurn?: (
+    characterId: CharacterId,
+    role: 'user' | 'assistant',
+    content: string
+  ) => void;
   onRetryMessage?: (messageId: string) => Promise<ChatMessage | null | void>;
   onVoiceLanguageChange: (lang: VoiceLanguage) => void;
   onUpdateVoicePrefs: (next: VoicePreferences) => void;
@@ -82,6 +92,8 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
   activeCharacterId,
   characters,
   messages,
+  memories = [],
+  styleProfile = null,
   settings,
   voicePrefs,
   isThinking,
@@ -89,6 +101,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
   playback,
   onSelectCharacter,
   onSendMessage,
+  onRecordVoiceTurn,
   onRetryMessage,
   onVoiceLanguageChange,
   onUpdateVoicePrefs,
@@ -97,23 +110,27 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
 }) => {
   const character = characters[activeCharacterId];
 
-  const [inCall, setInCall] = useState(false);
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [speakerMuted, setSpeakerMuted] = useState(false);
+  // Live full-duplex call mode (gemini-4-live) vs turn-based fallback mode
+  const [callMode, setCallMode] = useState<'none' | 'live' | 'turn'>('none');
+  const [turnInCall, setTurnInCall] = useState(false);
+  const [turnConnecting, setTurnConnecting] = useState(false);
+  const [turnSpeakerMuted, setTurnSpeakerMuted] = useState(false);
   const [callSeconds, setCallSeconds] = useState(0);
-  const [wasInterrupted, setWasInterrupted] = useState(false);
+  const [turnInterrupted, setTurnInterrupted] = useState(false);
   const [showVoicePicker, setShowVoicePicker] = useState(false);
   const [showRecentTranscripts, setShowRecentTranscripts] = useState(false);
   const [previewingCharId, setPreviewingCharId] = useState<CharacterId | null>(null);
   const [activeVoiceEngineNote, setActiveVoiceEngineNote] = useState<string | null>(null);
 
-  // Refs to avoid stale closures in async voice callbacks & barge-in handler
-  const inCallRef = useRef(false);
-  inCallRef.current = inCall;
+  const callModeRef = useRef(callMode);
+  callModeRef.current = callMode;
 
-  const isMutedRef = useRef(false);
-  const speakerMutedRef = useRef(speakerMuted);
-  speakerMutedRef.current = speakerMuted;
+  const turnInCallRef = useRef(false);
+  turnInCallRef.current = turnInCall;
+
+  const isTurnMutedRef = useRef(false);
+  const turnSpeakerMutedRef = useRef(turnSpeakerMuted);
+  turnSpeakerMutedRef.current = turnSpeakerMuted;
 
   const turnSeqRef = useRef(0);
   const pendingSendRef = useRef(false);
@@ -130,10 +147,30 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
 
   const startListeningRef = useRef<() => void>(() => undefined);
   const abortListeningRef = useRef<() => void>(() => undefined);
+  const startTurnFallbackRef = useRef<() => Promise<void>>(async () => undefined);
 
   const callPlayer = useStreamingVoiceCallPlayer(playback);
   const callPlayerRef = useRef(callPlayer);
   callPlayerRef.current = callPlayer;
+
+  const liveCall = useGeminiLiveCall({
+    onTurnCommitted: (cid, role, text) => {
+      onRecordVoiceTurn?.(cid, role, text);
+    },
+    onFallbackNeeded: (reason) => {
+      if (callModeRef.current !== 'live') return;
+      onNotify(`${reason} — switching to standard AI voice call.`);
+      void startTurnFallbackRef.current();
+    },
+    onNotify,
+  });
+  const liveCallRef = useRef(liveCall);
+  liveCallRef.current = liveCall;
+
+  // Keep Live playback speed synced
+  useEffect(() => {
+    liveCall.setSpeechRate(voicePrefs.speechRate);
+  }, [voicePrefs.speechRate, liveCall]);
 
   const clearRestartTimer = useCallback(() => {
     if (restartTimerRef.current) {
@@ -146,7 +183,9 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
     (delayMs = 260) => {
       clearRestartTimer();
       restartTimerRef.current = setTimeout(() => {
-        if (!inCallRef.current || isMutedRef.current || pendingSendRef.current) return;
+        if (callModeRef.current !== 'turn' || !turnInCallRef.current || isTurnMutedRef.current || pendingSendRef.current) {
+          return;
+        }
         if (callPlayerRef.current.isSpeaking) return;
         startListeningRef.current();
       }, delayMs);
@@ -154,20 +193,19 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
     [clearRestartTimer]
   );
 
-  // Interrupt AI immediately (barge-in or manual tap) and listen to user
-  const handleInterrupt = useCallback(
+  // Interrupt AI immediately (turn-based barge-in or manual tap)
+  const handleTurnInterrupt = useCallback(
     (fromAutoBargeIn = false) => {
       turnSeqRef.current += 1;
       pendingSendRef.current = false;
       clearRestartTimer();
       callPlayerRef.current.stop();
       setPreviewingCharId(null);
-      setWasInterrupted(true);
-      setTimeout(() => setWasInterrupted(false), 1100);
+      setTurnInterrupted(true);
+      setTimeout(() => setTurnInterrupted(false), 1100);
 
-      if (inCallRef.current && !isMutedRef.current) {
+      if (callModeRef.current === 'turn' && turnInCallRef.current && !isTurnMutedRef.current) {
         if (fromAutoBargeIn) {
-          // Give STT a tiny beat after killing speaker output to avoid clipping
           scheduleListenResume(120);
         } else {
           abortListeningRef.current();
@@ -179,11 +217,11 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
   );
 
   const audioMonitor = useCallAudioMonitor({
-    isAiSpeaking: callPlayer.isSpeaking && !speakerMuted && inCall,
+    isAiSpeaking: callMode === 'turn' && callPlayer.isSpeaking && !turnSpeakerMuted && turnInCall,
     bargeInEnabled: voicePrefs.bargeInEnabled,
-    onBargeIn: () => handleInterrupt(true),
+    onBargeIn: () => handleTurnInterrupt(true),
   });
-  isMutedRef.current = audioMonitor.isMuted;
+  isTurnMutedRef.current = audioMonitor.isMuted;
 
   const latestAssistantMsg = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -201,8 +239,10 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
 
   const speakReplyForCurrentCall = useCallback(
     (msg: ChatMessage, myTurnSeq: number) => {
-      if (!inCallRef.current || myTurnSeq !== turnSeqRef.current) return;
-      if (speakerMutedRef.current) {
+      if (callModeRef.current !== 'turn' || !turnInCallRef.current || myTurnSeq !== turnSeqRef.current) {
+        return;
+      }
+      if (turnSpeakerMutedRef.current) {
         scheduleListenResume(260);
         return;
       }
@@ -211,8 +251,6 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
       const curPrefs = prefsRef.current;
       const curSettings = settingsRef.current;
 
-      // Pause STT while AI speaks so speaker output isn't transcribed as user speech;
-      // the Web Audio barge-in monitor stays active to detect user interruption!
       abortListeningRef.current();
 
       void callPlayerRef.current.speak({
@@ -240,7 +278,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
     async (spokenText: string) => {
       const clean = spokenText.trim();
       if (!clean) {
-        if (inCallRef.current && !isMutedRef.current) {
+        if (callModeRef.current === 'turn' && turnInCallRef.current && !isTurnMutedRef.current) {
           scheduleListenResume(280);
         }
         return;
@@ -258,15 +296,15 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
         if (myTurnSeq !== turnSeqRef.current) return;
         pendingSendRef.current = false;
 
-        if (reply && inCallRef.current) {
+        if (reply && turnInCallRef.current) {
           speakReplyForCurrentCall(reply, myTurnSeq);
-        } else if (inCallRef.current && !isMutedRef.current) {
+        } else if (turnInCallRef.current && !isTurnMutedRef.current) {
           scheduleListenResume(700);
         }
       } catch {
         if (myTurnSeq === turnSeqRef.current) {
           pendingSendRef.current = false;
-          if (inCallRef.current && !isMutedRef.current) {
+          if (turnInCallRef.current && !isTurnMutedRef.current) {
             scheduleListenResume(800);
           }
         }
@@ -283,13 +321,16 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
       void handleSpokenTurn(transcript);
     },
     onError: (code) => {
-      if (!inCallRef.current || isMutedRef.current || pendingSendRef.current) return;
+      if (callModeRef.current !== 'turn' || !turnInCallRef.current || isTurnMutedRef.current || pendingSendRef.current) {
+        return;
+      }
       if (code === 'no-speech' && !callPlayerRef.current.isSpeaking) {
         scheduleListenResume(350);
       } else if (code === 'not-allowed' || code === 'audio-capture') {
         audioMonitor.stopMonitor();
-        setInCall(false);
-        setIsConnecting(false);
+        setTurnInCall(false);
+        setTurnConnecting(false);
+        setCallMode('none');
       }
     },
     onNotify,
@@ -298,10 +339,15 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
   startListeningRef.current = speechInput.startListening;
   abortListeningRef.current = speechInput.abortListening;
 
+  const isInActiveCall =
+    callMode === 'live' ? liveCall.isActive : callMode === 'turn' ? turnInCall : false;
+  const isConnectingCall =
+    callMode === 'live' ? liveCall.isConnecting : callMode === 'turn' ? turnConnecting : false;
+
   // Call duration timer
   useEffect(() => {
-    if (!inCall) {
-      setCallSeconds(0);
+    if (!isInActiveCall || isConnectingCall) {
+      if (!isInActiveCall) setCallSeconds(0);
       return;
     }
     const start = Date.now();
@@ -309,28 +355,45 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
       setCallSeconds(Math.floor((Date.now() - start) / 1000));
     }, 1000);
     return () => clearInterval(id);
-  }, [inCall]);
+  }, [isInActiveCall, isConnectingCall]);
 
-  // Cleanly end active call on unmount
+  // If Live session drops cleanly back to idle, reset callMode
+  useEffect(() => {
+    if (callMode === 'live' && liveCall.status === 'idle') {
+      setCallMode('none');
+    } else if (callMode === 'live' && liveCall.status === 'error') {
+      setCallMode('none');
+    }
+  }, [callMode, liveCall.status]);
+
+  const stopTurnCallInternal = useCallback(() => {
+    turnSeqRef.current += 1;
+    pendingSendRef.current = false;
+    clearRestartTimer();
+    abortListeningRef.current();
+    callPlayerRef.current.stop();
+    audioMonitor.stopMonitor();
+    audioMonitor.setMuted(false);
+    setTurnConnecting(false);
+    setTurnInCall(false);
+    setTurnInterrupted(false);
+  }, [clearRestartTimer, audioMonitor]);
+
   const endCallInternal = useCallback(
     (notifySummary = false) => {
       const duration = callSeconds;
-      turnSeqRef.current += 1;
-      pendingSendRef.current = false;
-      clearRestartTimer();
-      abortListeningRef.current();
-      callPlayerRef.current.stop();
-      audioMonitor.stopMonitor();
-      audioMonitor.setMuted(false);
-      setIsConnecting(false);
-      setInCall(false);
+      if (callModeRef.current === 'live' || liveCallRef.current.isActive) {
+        liveCallRef.current.endCall();
+      }
+      stopTurnCallInternal();
       setPreviewingCharId(null);
-      setWasInterrupted(false);
+      setCallMode('none');
+      setActiveVoiceEngineNote(null);
       if (notifySummary && duration > 0) {
         onNotify(`Call ended (${formatCallDuration(duration)})`);
       }
     },
-    [callSeconds, clearRestartTimer, audioMonitor, onNotify]
+    [callSeconds, stopTurnCallInternal, onNotify]
   );
 
   useEffect(() => {
@@ -341,6 +404,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
       abortListeningRef.current();
       callPlayerRef.current.stop();
       audioMonitor.stopMonitor();
+      liveCallRef.current.endCall();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -350,7 +414,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
   useEffect(() => {
     if (prevCharIdRef.current !== activeCharacterId) {
       prevCharIdRef.current = activeCharacterId;
-      if (inCallRef.current || isConnecting) {
+      if (callModeRef.current !== 'none' || isInActiveCall || isConnectingCall) {
         endCallInternal(false);
         onNotify(`Switched to ${characters[activeCharacterId].name}`);
       } else {
@@ -358,20 +422,28 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
         setPreviewingCharId(null);
       }
     }
-  }, [activeCharacterId, characters, endCallInternal, isConnecting, onNotify]);
+  }, [activeCharacterId, characters, endCallInternal, isInActiveCall, isConnectingCall, onNotify]);
 
-  // Keep STT in sync when user changes voice language mid-call
+  // Keep turn-based STT in sync when user changes voice language mid-call
   useEffect(() => {
-    if (inCallRef.current && !isMutedRef.current && !pendingSendRef.current && !callPlayerRef.current.isSpeaking) {
+    if (
+      callModeRef.current === 'turn' &&
+      turnInCallRef.current &&
+      !isTurnMutedRef.current &&
+      !pendingSendRef.current &&
+      !callPlayerRef.current.isSpeaking
+    ) {
       abortListeningRef.current();
       scheduleListenResume(220);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.voiceLanguage]);
 
-  const handleStartCall = async () => {
-    setIsConnecting(true);
-    setSpeakerMuted(false);
+  const startTurnFallback = useCallback(async () => {
+    setCallMode('turn');
+    callModeRef.current = 'turn';
+    setTurnConnecting(true);
+    setTurnSpeakerMuted(false);
     audioMonitor.setMuted(false);
     callPlayer.unlockAudio();
     callPlayer.stop();
@@ -379,36 +451,78 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
 
     const granted = await audioMonitor.requestMicAndStart();
     if (!granted) {
-      setIsConnecting(false);
+      setTurnConnecting(false);
+      setCallMode('none');
       onNotify('Please allow microphone access to start a voice call.');
       return;
     }
 
-    setInCall(true);
-    setIsConnecting(false);
-    inCallRef.current = true;
+    setTurnInCall(true);
+    setTurnConnecting(false);
+    turnInCallRef.current = true;
     scheduleListenResume(180);
+  }, [audioMonitor, callPlayer, onNotify, scheduleListenResume]);
+  startTurnFallbackRef.current = startTurnFallback;
+
+  const handleStartCall = async () => {
+    callPlayer.stop();
+    setPreviewingCharId(null);
+    setActiveVoiceEngineNote(null);
+
+    // If user explicitly picked Device Browser voice, run turn-based call immediately
+    if (voicePrefs.voiceEngine === 'browser') {
+      await startTurnFallback();
+      return;
+    }
+
+    // Default: True real-time full-duplex Gemini Live API (gemini-4-live)
+    setCallMode('live');
+    callModeRef.current = 'live';
+    const ok = await liveCall.startCall({
+      character,
+      userName: settings.userName,
+      voiceLanguage: settings.voiceLanguage,
+      preferredLanguage: character.preferredLanguage || settings.preferredLanguage,
+      voiceName: voicePrefs.geminiVoiceByChar[character.id],
+      speechRate: voicePrefs.speechRate,
+      history: messages,
+      memories,
+      styleProfile,
+      sendGreeting: true,
+    });
+
+    if (!ok && callModeRef.current === 'live') {
+      setCallMode('none');
+    }
   };
 
   const handleToggleMute = () => {
+    if (callMode === 'live') {
+      liveCall.setMuted(!liveCall.isMuted);
+      return;
+    }
     const nextMuted = !audioMonitor.isMuted;
     audioMonitor.setMuted(nextMuted);
-    isMutedRef.current = nextMuted;
+    isTurnMutedRef.current = nextMuted;
     if (nextMuted) {
       clearRestartTimer();
       abortListeningRef.current();
-    } else if (inCall && !pendingSendRef.current && !callPlayer.isSpeaking) {
+    } else if (turnInCall && !pendingSendRef.current && !callPlayer.isSpeaking) {
       scheduleListenResume(180);
     }
   };
 
   const handleToggleSpeaker = () => {
-    const next = !speakerMuted;
-    setSpeakerMuted(next);
-    speakerMutedRef.current = next;
+    if (callMode === 'live') {
+      liveCall.setSpeakerMuted(!liveCall.speakerMuted);
+      return;
+    }
+    const next = !turnSpeakerMuted;
+    setTurnSpeakerMuted(next);
+    turnSpeakerMutedRef.current = next;
     if (next && callPlayer.isSpeaking) {
       callPlayer.stop();
-      if (inCall && !isMutedRef.current && !pendingSendRef.current) {
+      if (turnInCall && !isTurnMutedRef.current && !pendingSendRef.current) {
         scheduleListenResume(180);
       }
     }
@@ -442,7 +556,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
       onUnavailableNotice: onNotify,
       onComplete: () => {
         setPreviewingCharId(null);
-        if (inCallRef.current && !isMutedRef.current && !pendingSendRef.current) {
+        if (callModeRef.current === 'turn' && turnInCallRef.current && !isTurnMutedRef.current && !pendingSendRef.current) {
           scheduleListenResume(220);
         }
       },
@@ -469,19 +583,34 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
     return filtered.length > 0 ? filtered : all;
   }, [playback.support.voices]);
 
-  const callState: CallState = isConnecting
+  const effectiveMuted = callMode === 'live' ? liveCall.isMuted : audioMonitor.isMuted;
+  const effectiveSpeakerMuted = callMode === 'live' ? liveCall.speakerMuted : turnSpeakerMuted;
+  const effectiveInterrupted = callMode === 'live' ? liveCall.wasInterrupted : turnInterrupted;
+  const effectivePermissionState =
+    callMode === 'live' || liveCall.permissionState === 'denied' || liveCall.permissionState === 'unsupported'
+      ? liveCall.permissionState
+      : audioMonitor.permissionState;
+  const isAiCurrentlySpeaking =
+    callMode === 'live'
+      ? liveCall.isSpeaking && !liveCall.speakerMuted
+      : callPlayer.isSpeaking && !turnSpeakerMuted;
+
+  const callState: CallState = isConnectingCall
     ? 'connecting'
-    : !inCall
+    : !isInActiveCall
       ? 'idle'
-      : audioMonitor.isMuted
+      : effectiveMuted
         ? 'muted'
-        : isThinking || speechInput.isTranscribing
+        : callMode === 'turn' && (isThinking || speechInput.isTranscribing)
           ? 'thinking'
-          : callPlayer.isSpeaking && !speakerMuted
+          : isAiCurrentlySpeaking
             ? 'speaking'
             : 'listening';
 
-  const statusLabel = wasInterrupted
+  const liveHearingUser =
+    callMode === 'live' ? Boolean(liveCall.liveUserTranscript) : Boolean(speechInput.interimText);
+
+  const statusLabel = effectiveInterrupted
     ? 'Interrupted — listening...'
     : callState === 'connecting'
       ? `Calling ${character.name}...`
@@ -494,24 +623,29 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
           : callState === 'speaking'
             ? `${character.name} is speaking`
             : callState === 'listening'
-              ? speechInput.interimText
+              ? liveHearingUser
                 ? 'Hearing you...'
                 : 'Listening...'
               : 'Tap Start Call to talk live';
 
   const activeLevel =
     callState === 'speaking'
-      ? callPlayer.aiLevel
+      ? callMode === 'live'
+        ? liveCall.aiLevel
+        : callPlayer.aiLevel
       : callState === 'listening'
-        ? audioMonitor.micLevel
+        ? callMode === 'live'
+          ? liveCall.micLevel
+          : audioMonitor.micLevel
         : 0;
 
   const waveBars = useMemo(() => {
-    if (callState === 'listening' && audioMonitor.isMonitoring) {
-      return audioMonitor.bands;
+    if (callState === 'listening') {
+      if (callMode === 'live') return liveCall.bands;
+      if (audioMonitor.isMonitoring) return audioMonitor.bands;
     }
     if (callState === 'speaking') {
-      const base = Math.max(0.12, callPlayer.aiLevel);
+      const base = Math.max(0.12, callMode === 'live' ? liveCall.aiLevel : callPlayer.aiLevel);
       return Array.from({ length: 12 }, (_, idx) => {
         const shape = Math.sin(((idx + 0.5) / 12) * Math.PI);
         const shimmer = 0.72 + 0.28 * Math.sin(idx * 1.9 + base * 12);
@@ -524,18 +658,26 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
       );
     }
     return Array(12).fill(0.08);
-  }, [callState, audioMonitor.isMonitoring, audioMonitor.bands, callPlayer.aiLevel]);
+  }, [callState, callMode, liveCall.bands, liveCall.aiLevel, audioMonitor.isMonitoring, audioMonitor.bands, callPlayer.aiLevel]);
 
   const activeLangOption =
     VOICE_LANGUAGE_OPTIONS.find((o) => o.value === settings.voiceLanguage) ||
     VOICE_LANGUAGE_OPTIONS[0];
 
+  const activeModeMeta =
+    callMode === 'live'
+      ? `Live Voice (${liveCall.activeVoiceName || voicePrefs.geminiVoiceByChar[activeCharacterId]})`
+      : activeVoiceEngineNote ||
+        (voicePrefs.voiceEngine === 'browser'
+          ? 'Device Voice'
+          : `AI Voice (${voicePrefs.geminiVoiceByChar[activeCharacterId]})`);
+
   return (
-    <div className="mx-auto w-full max-w-3xl flex-1 min-h-0 flex flex-col px-4 pt-3 pb-5 sm:px-6 justify-between gap-3">
+    <div className="mx-auto w-full max-w-3xl flex-1 min-h-0 flex flex-col px-4 pt-3 pb-5 sm:px-6 justify-between gap-3 animate-view-in">
       {/* Top Bar */}
       <div className="space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex-1 min-w-0 flex items-center gap-1.5 rounded-2xl bg-[#11041E] border border-[#A855F7]/25 p-1">
+          <div className="flex-1 min-w-0 flex items-center gap-1.5 rounded-2xl bg-[#0D0A26]/90 border border-[#818CF8]/25 p-1 backdrop-blur-md">
             {(['male', 'female'] as CharacterId[]).map((cid) => {
               const c = characters[cid];
               const selected = activeCharacterId === cid;
@@ -547,11 +689,11 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
                   className={`flex-1 min-w-0 min-h-[42px] px-2.5 sm:px-3 rounded-xl flex items-center justify-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap truncate ${
                     selected
                       ? 'neon-button text-white'
-                      : 'text-[#C4B5FD] hover:text-white hover:bg-[#18052B]'
+                      : 'text-[#C4B5FD] hover:text-white hover:bg-[#1B1242]'
                   }`}
                 >
                   <CharacterAvatar character={c} size="sm" />
-                  <span className="truncate">{c.name}</span>
+                  <span className="truncate">{cid === 'male' ? 'Male Chat' : 'Female Chat'}</span>
                 </button>
               );
             })}
@@ -560,11 +702,11 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
           <button
             type="button"
             onClick={onOpenTextChat}
-            className="min-h-[46px] min-w-[46px] px-3 rounded-2xl border border-[#A855F7]/30 bg-[#120420] hover:bg-[#18052B] text-xs font-medium text-[#E9D5FF] inline-flex items-center justify-center gap-1.5 shrink-0"
+            className="min-h-[46px] min-w-[46px] px-3 rounded-2xl border border-[#818CF8]/30 bg-[#120F33]/90 hover:bg-[#1E1448] hover:border-[#F472B6]/50 text-xs font-medium text-[#F5F3FF] inline-flex items-center justify-center gap-1.5 shrink-0 transition-all active:scale-95"
             title="Switch to Text Chat"
             aria-label="Switch to Text Chat"
           >
-            <MessageCircle className="w-4 h-4 text-[#C084FC]" />
+            <MessageCircle className="w-4 h-4 text-[#F472B6]" />
             <span className="hidden sm:inline">Chat</span>
           </button>
         </div>
@@ -584,7 +726,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
           </select>
 
           <div className="flex items-center gap-2">
-            {inCall && (
+            {isInActiveCall && (
               <span className="font-mono-num text-xs font-semibold text-[#E9D5FF] px-2.5 py-1.5 rounded-xl bg-[#140524] border border-[#A855F7]/30">
                 {formatCallDuration(callSeconds)}
               </span>
@@ -612,7 +754,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
               <div className="flex items-center gap-1.5 rounded-xl bg-[#050505] border border-[#A855F7]/25 p-1">
                 {(
                   [
-                    { id: 'auto', label: 'AI Natural Voice' },
+                    { id: 'auto', label: 'Real-Time Live AI' },
                     { id: 'browser', label: 'Device Browser' },
                   ] as Array<{ id: VoiceEngine; label: string }>
                 ).map((eng) => (
@@ -645,7 +787,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
 
             {voicePrefs.voiceEngine === 'auto' ? (
               <p className="text-[11px] text-[#B9A7DA] leading-relaxed">
-                Streams free natural voices in Bengali, Banglish, Hindi, and English, and falls back to your device voice automatically if offline or busy.
+                Uses full-duplex real-time AI audio with natural pauses and instant interruption in Bengali, Banglish, Hindi, and English. Falls back smoothly if offline or busy.
               </p>
             ) : (
               <div className="text-[11px] text-[#C4B5FD] flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -672,10 +814,11 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
               </div>
             )}
 
-            {/* Independent selectors for BOTH Male & Female friends */}
+            {/* Independent selectors for Male Chat & Female Chat */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {(['male', 'female'] as CharacterId[]).map((cid) => {
                 const c = characters[cid];
+                const label = cid === 'male' ? 'Male Chat' : 'Female Chat';
                 const isTesting = previewingCharId === cid && callPlayer.isSpeaking;
                 return (
                   <div
@@ -684,7 +827,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-white truncate">
-                        {c.name} ({cid === 'male' ? 'Male' : 'Female'})
+                        {label} Voice
                       </span>
                       <button
                         type="button"
@@ -707,7 +850,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
                             },
                           })
                         }
-                        aria-label={`AI voice for ${c.name}`}
+                        aria-label={`AI voice for ${label}`}
                         className="w-full min-h-[38px] rounded-lg border border-[#A855F7]/30 bg-[#050505] px-2.5 text-xs text-white focus:outline-none focus:border-[#A855F7]"
                       >
                         {GEMINI_VOICE_OPTIONS.map((opt) => (
@@ -728,7 +871,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
                             },
                           })
                         }
-                        aria-label={`Device voice for ${c.name}`}
+                        aria-label={`Device voice for ${label}`}
                         className="w-full min-h-[38px] rounded-lg border border-[#A855F7]/30 bg-[#050505] px-2.5 text-xs text-white focus:outline-none focus:border-[#A855F7]"
                       >
                         <option value="" className="bg-[#0A0312]">
@@ -777,37 +920,47 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
       </div>
 
       {/* Central Call Stage */}
-      <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-4 py-1 overflow-y-auto">
-        {/* Audio-Reactive Avatar Halo */}
-        <div className="relative flex items-center justify-center h-40 w-40 shrink-0">
-          {inCall && (
+      <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-4 py-1 overflow-y-auto relative">
+        {/* Audio-Reactive Aurora Halo */}
+        <div className="relative flex items-center justify-center h-44 w-44 shrink-0">
+          {(isInActiveCall || isConnectingCall) && callState !== 'muted' && (
+            <>
+              <span
+                aria-hidden="true"
+                className="absolute h-36 w-36 rounded-full border border-[#F472B6]/40 animate-call-ripple"
+              />
+              <span
+                aria-hidden="true"
+                className="absolute h-36 w-36 rounded-full border border-[#818CF8]/40 animate-call-ripple-delayed"
+              />
+            </>
+          )}
+          {(isInActiveCall || isConnectingCall) && (
             <>
               <span
                 aria-hidden="true"
                 className="absolute inset-0 rounded-full transition-transform duration-75"
                 style={{
                   transform: `scale(${1 + activeLevel * 0.34})`,
-                  border:
-                    callState === 'muted'
-                      ? '1px solid rgba(244,63,94,0.3)'
-                      : '1px solid rgba(168,85,247,0.45)',
                   background:
                     callState === 'speaking'
-                      ? 'radial-gradient(circle, rgba(168,85,247,0.28) 0%, rgba(168,85,247,0) 70%)'
+                      ? 'radial-gradient(circle, rgba(236,72,153,0.34) 0%, rgba(168,85,247,0.18) 48%, transparent 74%)'
                       : callState === 'listening'
-                        ? 'radial-gradient(circle, rgba(192,132,252,0.22) 0%, rgba(168,85,247,0) 70%)'
-                        : 'transparent',
+                        ? 'radial-gradient(circle, rgba(99,102,241,0.32) 0%, rgba(168,85,247,0.16) 50%, transparent 74%)'
+                        : callState === 'muted'
+                          ? 'radial-gradient(circle, rgba(244,63,94,0.18) 0%, transparent 70%)'
+                          : 'transparent',
                 }}
               />
               <span
                 aria-hidden="true"
-                className={`absolute h-32 w-32 rounded-full border transition-all duration-150 ${
+                className={`absolute h-36 w-36 rounded-full border transition-all duration-150 ${
                   callState === 'speaking'
-                    ? 'border-[#C084FC]/80 shadow-[0_0_40px_rgba(168,85,247,0.7)]'
+                    ? 'border-[#F472B6]/80 shadow-[0_0_46px_rgba(236,72,153,0.6),0_0_24px_rgba(168,85,247,0.45)]'
                     : callState === 'listening'
-                      ? 'border-[#A855F7]/65 shadow-[0_0_28px_rgba(168,85,247,0.45)]'
-                      : callState === 'thinking'
-                        ? 'border-[#C084FC]/45 animate-pulse'
+                      ? 'border-[#818CF8]/75 shadow-[0_0_34px_rgba(99,102,241,0.5)]'
+                      : callState === 'thinking' || callState === 'connecting'
+                        ? 'border-[#C084FC]/55 animate-pulse'
                         : 'border-rose-500/45'
                 }`}
               />
@@ -820,64 +973,59 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
 
         {/* Name, Live State & Waveform */}
         <div className="text-center space-y-1.5 max-w-md px-2">
-          <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+          <h2 className="font-display text-2xl sm:text-3xl font-bold rira-gradient-text">
             {character.name}
           </h2>
           <p
             className={`text-xs sm:text-sm font-medium ${
               callState === 'muted'
                 ? 'text-rose-300'
-                : wasInterrupted
+                : effectiveInterrupted
                   ? 'text-amber-300'
-                  : 'text-[#C084FC]'
+                  : callState === 'speaking'
+                    ? 'text-[#F472B6]'
+                    : 'text-[#A5B4FC]'
             }`}
           >
             {statusLabel}
           </p>
 
-          {/* Compact Voice Metadata Line */}
-          {inCall && (
-            <p className="text-[11px] text-[#9A8AB8]">
-              {activeLangOption.value} ·{' '}
-              {speakerMuted
-                ? 'Speaker off'
-                : activeVoiceEngineNote ||
-                  (voicePrefs.voiceEngine === 'browser'
-                    ? 'Device Voice'
-                    : `AI Voice (${voicePrefs.geminiVoiceByChar[activeCharacterId]})`)}
+          {isInActiveCall && (
+            <p className="text-[11px] text-[#A99ED4]">
+              {activeLangOption.value} · {effectiveSpeakerMuted ? 'Speaker off' : activeModeMeta}
             </p>
           )}
         </div>
 
-        {/* Live 12-Bar Audio Waveform */}
+        {/* Live 12-Bar Gradient Audio Waveform */}
         <div
           aria-hidden="true"
-          className="h-9 flex items-center justify-center gap-1.5 px-4 shrink-0"
+          className="h-10 flex items-center justify-center gap-1.5 px-4 shrink-0"
         >
           {waveBars.map((lvl, idx) => (
             <span
               key={idx}
               className={`w-1.5 rounded-full transition-all duration-75 ${
                 callState === 'muted'
-                  ? 'bg-rose-500/35'
+                  ? 'bg-rose-500/40'
                   : callState === 'speaking'
-                    ? 'bg-[#C084FC]'
+                    ? 'bg-gradient-to-t from-[#6366F1] via-[#A855F7] to-[#F472B6] shadow-[0_0_10px_rgba(244,114,182,0.55)]'
                     : callState === 'listening'
-                      ? 'bg-[#A855F7]'
-                      : callState === 'thinking'
-                        ? 'bg-[#A855F7]/60 animate-pulse'
-                        : 'bg-[#A855F7]/25'
+                      ? 'bg-gradient-to-t from-[#38BDF8] via-[#6366F1] to-[#C084FC] shadow-[0_0_10px_rgba(99,102,241,0.55)]'
+                      : callState === 'thinking' || callState === 'connecting'
+                        ? 'bg-gradient-to-t from-[#818CF8]/65 to-[#F472B6]/65 animate-pulse'
+                        : 'bg-[#818CF8]/30'
               }`}
               style={{
-                height: `${Math.max(4, Math.round(lvl * 34))}px`,
+                height: `${Math.max(5, Math.round(lvl * 38))}px`,
               }}
             />
           ))}
         </div>
 
         {/* Microphone Permission Help Banner */}
-        {(audioMonitor.permissionState === 'denied' ||
-          audioMonitor.permissionState === 'unsupported') && (
+        {(effectivePermissionState === 'denied' ||
+          effectivePermissionState === 'unsupported') && (
           <div
             role="alert"
             className="w-full max-w-md rounded-2xl border border-amber-400/40 bg-amber-950/35 px-4 py-3 text-xs text-amber-100 space-y-2"
@@ -885,9 +1033,9 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
             <div className="flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
               <p className="leading-relaxed">
-                {audioMonitor.permissionState === 'unsupported'
+                {effectivePermissionState === 'unsupported'
                   ? 'This browser does not support live microphone calls. Try Chrome, Edge, or Safari on HTTPS.'
-                  : `Microphone access is blocked. Enable microphone permission for this site in your browser settings, then tap Start Call again.`}
+                  : 'Microphone access is blocked. Enable microphone permission for this site in your browser settings, then tap Start Call again.'}
               </p>
             </div>
           </div>
@@ -895,7 +1043,22 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
 
         {/* Live Caption / Transcript Card */}
         <div className="w-full max-w-xl neon-card rounded-3xl p-4 space-y-2.5">
-          {speechInput.interimText ? (
+          {callMode === 'live' && (liveCall.liveUserTranscript || liveCall.liveAiTranscript) ? (
+            <>
+              {liveCall.liveUserTranscript && (
+                <div className="text-xs sm:text-sm text-[#D8CCF5] leading-relaxed">
+                  <span className="text-[#C4B5FD] font-semibold">You (live): </span>
+                  {liveCall.liveUserTranscript}
+                </div>
+              )}
+              {liveCall.liveAiTranscript && (
+                <div className="pt-2 border-t border-[#A855F7]/15 text-sm sm:text-base text-[#F5F3FF] leading-relaxed">
+                  <span className="text-[#C084FC] font-semibold">{character.name} (live): </span>
+                  {liveCall.liveAiTranscript}
+                </div>
+              )}
+            </>
+          ) : callMode === 'turn' && speechInput.interimText ? (
             <div className="text-sm text-white leading-relaxed">
               <span className="text-[11px] font-semibold text-[#C084FC] block mb-0.5">
                 You (live)
@@ -911,16 +1074,16 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
                 </div>
               )}
 
-              {chatError && (
+              {(chatError || liveCall.errorMessage) && (
                 <div
                   role="alert"
                   className="rounded-xl border border-rose-500/40 bg-rose-950/45 px-3 py-2 text-xs text-rose-100 flex flex-wrap items-center justify-between gap-2"
                 >
                   <span className="inline-flex items-center gap-1.5">
                     <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                    <span>{chatError}</span>
+                    <span>{liveCall.errorMessage || chatError}</span>
                   </span>
-                  {latestUserMsg?.status === 'failed' && onRetryMessage && (
+                  {callMode === 'turn' && latestUserMsg?.status === 'failed' && onRetryMessage && (
                     <button
                       type="button"
                       disabled={isThinking}
@@ -978,7 +1141,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
 
       {/* Bottom Phone-Call Controls Dock */}
       <div className="shrink-0 pt-1">
-        {!inCall && !isConnecting ? (
+        {!isInActiveCall && !isConnectingCall ? (
           <div className="flex flex-col items-center gap-2.5">
             <button
               type="button"
@@ -989,7 +1152,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
               <span>Start Call</span>
             </button>
             <p className="text-[11px] text-[#9A8AB8] text-center">
-              Real-time microphone · Talk to interrupt · Free AI &amp; device voices
+              Real-time voice call · Bengali, Hindi &amp; English · Natural pauses
             </p>
           </div>
         ) : (
@@ -998,18 +1161,18 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
             <button
               type="button"
               onClick={handleToggleMute}
-              className={`h-[56px] w-[56px] sm:h-[60px] sm:w-[60px] rounded-full border flex flex-col items-center justify-center transition-colors ${
-                audioMonitor.isMuted
-                  ? 'border-rose-400/70 bg-rose-600/25 text-rose-200'
-                  : 'border-[#A855F7]/35 bg-[#140524] hover:bg-[#1E0838] text-white'
+              className={`h-[56px] w-[56px] sm:h-[60px] sm:w-[60px] rounded-full border flex flex-col items-center justify-center transition-all active:scale-95 ${
+                effectiveMuted
+                  ? 'border-rose-400/70 bg-rose-600/25 text-rose-200 shadow-[0_0_20px_-4px_rgba(244,63,94,0.45)]'
+                  : 'border-[#818CF8]/40 bg-[#120F33]/90 hover:bg-[#1E154A] hover:border-[#C084FC]/70 text-white'
               }`}
-              aria-label={audioMonitor.isMuted ? 'Unmute microphone' : 'Mute microphone'}
-              title={audioMonitor.isMuted ? 'Unmute' : 'Mute'}
+              aria-label={effectiveMuted ? 'Unmute microphone' : 'Mute microphone'}
+              title={effectiveMuted ? 'Unmute' : 'Mute'}
             >
-              {audioMonitor.isMuted ? (
+              {effectiveMuted ? (
                 <MicOff className="w-5 h-5" />
               ) : (
-                <Mic className="w-5 h-5 text-[#C084FC]" />
+                <Mic className="w-5 h-5 text-[#A5B4FC]" />
               )}
             </button>
 
@@ -1017,32 +1180,38 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (callPlayer.isSpeaking || isThinking) {
-                  handleInterrupt(false);
+                if (callMode === 'live') {
+                  if (liveCall.isSpeaking) {
+                    liveCall.interrupt();
+                  } else if (liveCall.isMuted) {
+                    liveCall.setMuted(false);
+                  }
+                } else if (callPlayer.isSpeaking || isThinking) {
+                  handleTurnInterrupt(false);
                 } else if (!audioMonitor.isMuted && !speechInput.isRecording) {
                   scheduleListenResume(60);
                 } else if (speechInput.isRecording && speechInput.interimText.trim()) {
                   speechInput.stopListening();
                 }
               }}
-              className={`h-[56px] px-4 sm:px-5 rounded-full border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all ${
-                callPlayer.isSpeaking || isThinking
-                  ? 'border-amber-400/70 bg-amber-500/20 text-amber-200 shadow-[0_0_20px_rgba(245,158,11,0.3)]'
-                  : 'border-[#A855F7]/35 bg-[#140524] hover:bg-[#1E0838] text-[#E9D5FF]'
+              className={`h-[56px] px-4 sm:px-5 rounded-full border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+                isAiCurrentlySpeaking || (callMode === 'turn' && isThinking)
+                  ? 'border-[#F472B6]/75 bg-[#4A0E3D]/70 text-[#FCE7F3] shadow-[0_0_22px_-4px_rgba(236,72,153,0.5)]'
+                  : 'border-[#818CF8]/40 bg-[#120F33]/90 hover:bg-[#1E154A] text-[#E9D5FF]'
               }`}
               aria-label={
-                callPlayer.isSpeaking || isThinking
+                isAiCurrentlySpeaking || (callMode === 'turn' && isThinking)
                   ? 'Interrupt friend and speak'
-                  : speechInput.interimText.trim()
+                  : callMode === 'turn' && speechInput.interimText.trim()
                     ? 'Send spoken sentence now'
                     : 'Listen now'
               }
             >
               <Hand className="w-4 h-4 shrink-0" />
               <span>
-                {callPlayer.isSpeaking || isThinking
+                {isAiCurrentlySpeaking || (callMode === 'turn' && isThinking)
                   ? 'Interrupt'
-                  : speechInput.interimText.trim()
+                  : callMode === 'turn' && speechInput.interimText.trim()
                     ? 'Send'
                     : 'Speak'}
               </span>
@@ -1052,18 +1221,18 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
             <button
               type="button"
               onClick={handleToggleSpeaker}
-              className={`h-[56px] w-[56px] sm:h-[60px] sm:w-[60px] rounded-full border flex items-center justify-center transition-colors ${
-                speakerMuted
-                  ? 'border-[#A855F7]/25 bg-[#0A0312] text-[#8E7BAA]'
-                  : 'border-[#A855F7]/35 bg-[#140524] hover:bg-[#1E0838] text-white'
+              className={`h-[56px] w-[56px] sm:h-[60px] sm:w-[60px] rounded-full border flex items-center justify-center transition-all active:scale-95 ${
+                effectiveSpeakerMuted
+                  ? 'border-[#818CF8]/25 bg-[#0A081E] text-[#8E82B5]'
+                  : 'border-[#818CF8]/40 bg-[#120F33]/90 hover:bg-[#1E154A] hover:border-[#F472B6]/60 text-white'
               }`}
-              aria-label={speakerMuted ? 'Turn speaker on' : 'Mute speaker'}
-              title={speakerMuted ? 'Speaker Off' : 'Speaker On'}
+              aria-label={effectiveSpeakerMuted ? 'Turn speaker on' : 'Mute speaker'}
+              title={effectiveSpeakerMuted ? 'Speaker Off' : 'Speaker On'}
             >
-              {speakerMuted ? (
+              {effectiveSpeakerMuted ? (
                 <VolumeX className="w-5 h-5" />
               ) : (
-                <Volume2 className="w-5 h-5 text-[#C084FC]" />
+                <Volume2 className="w-5 h-5 text-[#F472B6]" />
               )}
             </button>
 
@@ -1071,7 +1240,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
             <button
               type="button"
               onClick={() => endCallInternal(true)}
-              className="h-[60px] w-[60px] sm:h-[64px] sm:w-[64px] rounded-full bg-rose-600 hover:bg-rose-500 text-white shadow-[0_0_28px_rgba(225,29,72,0.65)] flex items-center justify-center transition-all active:scale-95"
+              className="h-[60px] w-[60px] sm:h-[64px] sm:w-[64px] rounded-full bg-gradient-to-br from-[#F43F5E] to-[#BE123C] hover:brightness-110 text-white shadow-[0_0_30px_rgba(244,63,94,0.6)] flex items-center justify-center transition-all active:scale-95"
               aria-label="End call"
               title="End Call"
             >

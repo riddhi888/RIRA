@@ -105,7 +105,7 @@ type SettingsSection = 'all' | 'friends' | 'whatsapp' | 'schedule' | 'voice' | '
 
 const SECTION_TABS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'all', label: 'All Settings' },
-  { id: 'friends', label: 'Friends & Avatars' },
+  { id: 'friends', label: 'Male & Female Chats' },
   { id: 'whatsapp', label: 'WhatsApp Style' },
   { id: 'schedule', label: 'Auto & Quiet Hours' },
   { id: 'voice', label: 'Language & Voice' },
@@ -125,11 +125,11 @@ const SLOT_LABELS: Array<{
   label: string;
   hint: string;
 }> = [
-  { key: 'morningEnabled', label: 'Morning', hint: '05:00 – 12:00' },
+  { key: 'morningEnabled', label: 'Good Morning', hint: 'Once daily · 06:00–11:30' },
   { key: 'afternoonEnabled', label: 'Afternoon', hint: '12:00 – 17:00' },
   { key: 'eveningEnabled', label: 'Evening', hint: '17:00 – 21:00' },
-  { key: 'nightEnabled', label: 'Night', hint: '21:00 – 05:00' },
-  { key: 'spontaneousEnabled', label: 'Spontaneous', hint: 'Random thoughts' },
+  { key: 'nightEnabled', label: 'Good Night', hint: 'Once daily · 20:30–23:30' },
+  { key: 'spontaneousEnabled', label: 'Occasional Check-ins', hint: 'Feelings & ongoing chats' },
 ];
 
 const PERSONALITY_PRESETS: Record<
@@ -237,6 +237,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [pushStatus, setPushStatus] = useState<PushSupportStatus | null>(null);
   const [togglingPush, setTogglingPush] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [testingChar, setTestingChar] = useState<CharacterId | null>(null);
   const [bypassQuietForTest, setBypassQuietForTest] = useState(false);
   const [showSetupGuide, setShowSetupGuide] = useState(false);
@@ -248,6 +249,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     pushSubscriptionsCount: number;
     sentToday: Record<CharacterId, number>;
     smartState: Record<CharacterId, string>;
+    goodMorningSentToday: Record<CharacterId, boolean>;
+    goodNightSentToday: Record<CharacterId, boolean>;
   } | null>(null);
 
   // Confirmations for destructive actions
@@ -273,8 +276,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const refreshPushStatus = useCallback(async () => {
     const status = await getPushStatus();
     setPushStatus(status);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
     try {
-      const res = await fetch(`/api/scheduler/status?clientId=${encodeURIComponent(clientId)}`);
+      const res = await fetch(`/api/scheduler/status?clientId=${encodeURIComponent(clientId)}`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
       if (res.ok) {
         const data = (await res.json()) as {
           status?: {
@@ -282,7 +290,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             quietHoursActive: boolean;
             minutesUntilQuietEnd: number;
             pushSubscriptionsCount: number;
-            characters: Record<CharacterId, { sentToday: number; smartState?: string }>;
+            characters: Record<
+              CharacterId,
+              {
+                sentToday: number;
+                smartState?: string;
+                goodMorningSentToday?: boolean;
+                goodNightSentToday?: boolean;
+              }
+            >;
           } | null;
         };
         if (data.status) {
@@ -299,11 +315,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               male: data.status.characters.male.smartState || 'normal',
               female: data.status.characters.female.smartState || 'normal',
             },
+            goodMorningSentToday: {
+              male: Boolean(data.status.characters.male.goodMorningSentToday),
+              female: Boolean(data.status.characters.female.goodMorningSentToday),
+            },
+            goodNightSentToday: {
+              male: Boolean(data.status.characters.male.goodNightSentToday),
+              female: Boolean(data.status.characters.female.goodNightSentToday),
+            },
           });
         }
       }
     } catch {
-      // ignore when offline
+      // ignore when offline or timed out
+    } finally {
+      window.clearTimeout(timer);
     }
   }, [clientId]);
 
@@ -423,26 +449,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleToggleWebPush = async () => {
+    if (togglingPush) return;
     setTogglingPush(true);
+    setPushFeedback(null);
+
     try {
       if (pushStatus?.isSubscribed) {
-        await unsubscribeFromWebPush(clientId);
-        onNotify('Web Push notifications disabled');
+        const result = await unsubscribeFromWebPush(clientId);
+        if (result.ok) {
+          setPushFeedback({ type: 'success', text: 'Push notifications disabled on this device.' });
+          onNotify('Web Push notifications disabled');
+        } else {
+          const msg = result.reason || 'Failed to disable push notifications.';
+          setPushFeedback({ type: 'error', text: msg });
+          onNotify(msg);
+        }
       } else {
-        await onUpdateSchedule(draftSchedule);
+        // Call subscribeToWebPush FIRST so Android Chrome keeps the click user gesture for permission.
         const result = await subscribeToWebPush(clientId);
         if (result.ok) {
+          setPushFeedback({
+            type: 'success',
+            text: 'Push notifications enabled on this device.',
+          });
           onNotify('Web Push notifications enabled');
-        } else if (result.reason) {
-          onNotify(result.reason);
+          // Sync latest schedule in the background without blocking the push button.
+          void Promise.resolve(onUpdateSchedule(draftSchedule)).catch(() => undefined);
+        } else {
+          const msg = result.reason || 'Failed to enable push notifications.';
+          setPushFeedback({ type: 'error', text: msg });
+          onNotify(msg);
           setShowSetupGuide(true);
         }
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to update push notifications.');
+      const msg = err instanceof Error ? err.message : 'Failed to update push notifications.';
+      setPushFeedback({ type: 'error', text: msg });
+      onNotify(msg);
     } finally {
-      await refreshPushStatus();
+      // Always clear loading state immediately before any background status refresh.
       setTogglingPush(false);
+      void refreshPushStatus();
     }
   };
 
@@ -522,17 +569,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       : '/api/scheduler/tick';
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 pt-6 pb-10 sm:px-6 space-y-6">
+    <div className="mx-auto w-full max-w-5xl px-4 pt-6 pb-10 sm:px-6 space-y-6 animate-view-in">
       {/* Page Title */}
       <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">Settings</h1>
-        <p className="mt-1 text-sm text-[#C4B5FD]">
-          Manage your Male and Female Best Friends, automatic check-ins, notifications, quiet hours, languages, voice, dark purple theme, memories, and chat history.
+        <h1 className="font-display text-2xl sm:text-3xl font-bold rira-gradient-text">Settings</h1>
+        <p className="mt-1 text-sm text-[#D4C6FC]">
+          Manage Male Chat and Female Chat separately — profiles, automatic check-ins, notifications, quiet hours, languages, voice, Midnight Aurora theme, memories, and chat history.
         </p>
       </div>
 
       {/* Section Filter Controls */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
         {SECTION_TABS.map((tab) => {
           const isActive = activeSection === tab.id;
           return (
@@ -540,10 +587,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setActiveSection(tab.id)}
-              className={`min-h-[42px] px-4 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 border ${
+              className={`min-h-[42px] px-4 rounded-xl text-xs font-semibold transition-all active:scale-[0.97] whitespace-nowrap shrink-0 border ${
                 isActive
                   ? 'neon-button border-transparent text-white'
-                  : 'border-[#A855F7]/25 bg-[#0A0312] text-[#C4B5FD] hover:text-white hover:border-[#A855F7]/50'
+                  : 'border-[#818CF8]/25 bg-[#0D0A26]/85 text-[#D4C6FC] hover:text-white hover:border-[#F472B6]/50'
               }`}
             >
               {tab.label}
@@ -552,15 +599,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         })}
       </div>
 
-      {/* 1–4: Male & Female Best Friend Avatars, Names & Personalities */}
+      {/* Male Chat & Female Chat Avatars, Labels & Personalities */}
       {showSection('friends') && (
         <section className="neon-card rounded-3xl p-5 sm:p-6 space-y-5">
           <div>
             <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-              Best Friends — Avatars, Names &amp; Personalities
+              Male Chat &amp; Female Chat — Avatars &amp; Personalities
             </h2>
             <p className="mt-0.5 text-sm text-[#A998C9]">
-              Upload your own photos, rename either companion, customize personalities and tone, and set individual languages.
+              Upload separate photos, customize each chat’s personality and tone, and set individual languages.
             </p>
           </div>
 
@@ -591,12 +638,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {(['male', 'female'] as CharacterId[]).map((cid) => {
               const draft = charDrafts[cid];
               const fileRef = cid === 'male' ? malePhotoInputRef : femalePhotoInputRef;
-              const roleTitle = cid === 'male' ? 'Male Best Friend' : 'Female Best Friend';
+              const roleTitle = cid === 'male' ? 'Male Chat' : 'Female Chat';
 
               return (
                 <div
                   key={cid}
-                  className="rounded-2xl border border-[#A855F7]/25 bg-[#0A0312] p-4 sm:p-5 space-y-4 flex flex-col justify-between"
+                  className="rounded-2xl border border-[#818CF8]/22 bg-[#0B0924]/75 p-4 sm:p-5 space-y-4 flex flex-col justify-between"
                 >
                   <div className="space-y-4">
                     {/* Avatar + Upload/Remove */}
@@ -937,6 +984,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       ? 'Notifications are paused — check-ins still save quietly inside your chats until you resume.'
                       : 'Receive real background notifications when your friends text first (free self-hosted VAPID Web Push).'}
                   </p>
+                  {pushFeedback && (
+                    <p
+                      className={`mt-1 text-xs leading-relaxed ${
+                        pushFeedback.type === 'success' ? 'text-[#4ADE80]' : 'text-rose-300'
+                      }`}
+                    >
+                      {pushFeedback.text}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1055,37 +1111,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={draftSchedule.quietHoursEnabled}
-                  onClick={() =>
-                    void applyScheduleChange({
-                      ...draftSchedule,
-                      quietHoursEnabled: !draftSchedule.quietHoursEnabled,
-                    })
-                  }
-                  className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
-                    draftSchedule.quietHoursEnabled
-                      ? 'border-[#A855F7] bg-[#18052B] text-[#E9D5FF]'
-                      : 'border-[#A855F7]/25 bg-[#050505] text-[#8C7CA8]'
-                  }`}
+                  disabled
+                  className="min-h-[38px] px-3 rounded-xl text-xs font-semibold border border-[#A855F7]/25 bg-[#050505] text-[#4ADE80] cursor-default"
                 >
-                  {draftSchedule.quietHoursEnabled ? 'Enabled' : 'Off'}
+                  No Restriction
                 </button>
               </div>
               <p className="text-xs text-[#A998C9]">
-                Strictly pauses automatic check-ins during quiet hours ({draftSchedule.timezone}).
-                {schedulerStatus?.quietHoursActive && (
-                  <span className="ml-1.5 text-amber-300 font-medium">
-                    Active now (~{schedulerStatus.minutesUntilQuietEnd}m left)
-                  </span>
-                )}
+                Quiet Hours restriction is disabled — automatic hourly check-ins run 24/7 ({draftSchedule.timezone}).
               </p>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-3 opacity-45 pointer-events-none">
                 <label className="block">
                   <span className="block text-[11px] font-medium text-[#C4B5FD] mb-1">Start</span>
                   <input
                     type="time"
-                    disabled={!draftSchedule.quietHoursEnabled}
+                    disabled
                     value={draftSchedule.quietStart}
                     onChange={(e) =>
                       setDraftSchedule((prev) => ({ ...prev, quietStart: e.target.value }))
@@ -1141,7 +1181,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          {/* Per-Character Schedule Controls */}
+          {/* Separate Schedule Controls for Male Chat & Female Chat */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {(['male', 'female'] as CharacterId[]).map((cid) => {
               const char = characters[cid];
@@ -1159,10 +1199,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <CharacterAvatar character={char} size="md" showOnlineIndicator />
                         <div className="min-w-0">
                           <div className="font-display font-semibold text-white truncate">
-                            {char.name}
+                            {cid === 'male' ? 'Male Chat' : 'Female Chat'}
                           </div>
                           <div className="text-xs text-[#A998C9]">
-                            {cid === 'male' ? 'Male Friend Schedule' : 'Female Friend Schedule'}
+                            Check-in Schedule
                           </div>
                         </div>
                       </div>
@@ -1347,7 +1387,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             schedulerStatus?.smartState[cid] === 'thoughtful_support'
                               ? 'text-[#C084FC]'
                               : schedulerStatus?.smartState[cid] === 'busy_deferred' ||
-                                  schedulerStatus?.smartState[cid] === 'recent_chat'
+                                  schedulerStatus?.smartState[cid] === 'recent_chat' ||
+                                  schedulerStatus?.smartState[cid] === 'awaiting_reply'
                                 ? 'text-amber-300'
                                 : 'text-[#4ADE80]'
                           }`}
@@ -1358,9 +1399,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               ? 'Waiting (busy cue)'
                               : schedulerStatus?.smartState[cid] === 'recent_chat'
                                 ? 'Waiting (recent chat)'
-                                : 'Ready'}
+                                : schedulerStatus?.smartState[cid] === 'awaiting_reply'
+                                  ? 'Paused (awaiting reply)'
+                                  : 'Ready'}
                         </span>
                       </div>
+                      {(schedulerStatus?.goodMorningSentToday[cid] ||
+                        schedulerStatus?.goodNightSentToday[cid]) && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Daily greetings:</span>
+                          <span className="text-[#C4B5FD]">
+                            {[
+                              schedulerStatus.goodMorningSentToday[cid] ? 'Morning sent' : '',
+                              schedulerStatus.goodNightSentToday[cid] ? 'Night sent' : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1564,12 +1621,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
 
-            {/* Per-Character Browser Voice Selection */}
+            {/* Separate Browser Voice Selection */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {(['male', 'female'] as CharacterId[]).map((cid) => (
                 <label key={cid} className="block">
                   <span className="block text-xs font-medium text-[#C4B5FD] mb-1.5">
-                    {characters[cid].name}’s Browser Voice
+                    {cid === 'male' ? 'Male Chat' : 'Female Chat'} Browser Voice
                   </span>
                   <select
                     value={voicePrefs.voiceUriByChar[cid] || ''}
@@ -1615,15 +1672,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <section className="neon-card rounded-3xl p-5 sm:p-6 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
-              <div className="h-11 w-11 rounded-2xl bg-[#18052B] border border-[#A855F7]/45 flex items-center justify-center shrink-0">
-                <Palette className="w-5 h-5 text-[#C084FC]" />
+              <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-[#1E1B4B] via-[#4C1D95] to-[#831843] border border-[#F472B6]/45 flex items-center justify-center shrink-0">
+                <Palette className="w-5 h-5 text-[#F9A8D4]" />
               </div>
               <div>
                 <h2 className="font-display text-lg font-semibold text-white">
-                  Dark Theme Customization
+                  Theme &amp; Neon Glow
                 </h2>
-                <p className="mt-0.5 text-sm text-[#C4B5FD]">
-                  Fine-tune the pure black canvas, dark purple depth, and neon glow intensity. Changes apply live and persist across refreshes.
+                <p className="mt-0.5 text-sm text-[#D4C6FC]">
+                  Fine-tune the midnight blue, dark purple, and pink neon palette. Changes apply live and persist across refreshes.
                 </p>
               </div>
             </div>
@@ -1632,19 +1689,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               onClick={() => {
                 onUpdateThemePrefs(DEFAULT_THEME_PREFERENCES);
-                onNotify('Reset to default Pure Black & Neon Purple theme');
+                onNotify('Reset to default Midnight Aurora theme');
               }}
-              className="min-h-[40px] px-3.5 rounded-xl border border-[#A855F7]/30 bg-[#0A0312] hover:bg-[#18052B] text-xs font-medium text-[#E9D5FF] self-start sm:self-auto"
+              className="min-h-[40px] px-3.5 rounded-xl border border-[#818CF8]/30 bg-[#0D0A26] hover:bg-[#1A1344] hover:border-[#F472B6]/50 text-xs font-medium text-[#E9D5FF] self-start sm:self-auto transition-colors"
             >
               Reset Default
             </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {/* Black Surface Depth */}
+            {/* Surface Depth */}
             <div className="space-y-2.5">
-              <div className="text-xs font-medium text-[#C4B5FD]">Background Darkness</div>
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="text-xs font-medium text-[#D4C6FC]">Background Atmosphere</div>
+              <div className="grid grid-cols-2 gap-2.5">
                 {THEME_SURFACE_OPTIONS.map((opt) => {
                   const selected = themePrefs.surface === opt.value;
                   return (
@@ -1654,10 +1711,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       onClick={() =>
                         onUpdateThemePrefs({ ...themePrefs, surface: opt.value })
                       }
-                      className={`min-h-[56px] p-2.5 rounded-2xl border text-left transition-all flex flex-col justify-between ${
+                      className={`min-h-[58px] p-2.5 rounded-2xl border text-left transition-all flex flex-col justify-between active:scale-[0.98] ${
                         selected
-                          ? 'border-[#A855F7] bg-[#18052B] shadow-[0_0_18px_rgba(var(--accent-rgb),0.35)]'
-                          : 'border-[#A855F7]/20 bg-[#050505] hover:border-[#A855F7]/45'
+                          ? 'border-[#F472B6]/70 bg-[#18103C] shadow-[0_0_20px_-4px_rgba(236,72,153,0.4)]'
+                          : 'border-[#818CF8]/22 bg-[#070618]/85 hover:border-[#C084FC]/50'
                       }`}
                     >
                       <span
@@ -1673,10 +1730,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Neon Purple Accent Tone */}
+            {/* Neon Accent Tone */}
             <div className="space-y-2.5">
-              <div className="text-xs font-medium text-[#C4B5FD]">Purple Accent Glow</div>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="text-xs font-medium text-[#D4C6FC]">Neon Accent Glow</div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-2 gap-2.5">
                 {THEME_ACCENT_OPTIONS.map((opt) => {
                   const selected = themePrefs.accent === opt.value;
                   return (
@@ -1686,16 +1743,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       onClick={() =>
                         onUpdateThemePrefs({ ...themePrefs, accent: opt.value })
                       }
-                      className={`min-h-[46px] px-3 rounded-xl border flex items-center gap-2.5 text-left transition-all ${
+                      className={`min-h-[46px] px-3 rounded-xl border flex items-center gap-2.5 text-left transition-all active:scale-[0.98] ${
                         selected
-                          ? 'border-[#A855F7] bg-[#18052B] text-white'
-                          : 'border-[#A855F7]/20 bg-[#050505] text-[#C4B5FD] hover:border-[#A855F7]/45'
+                          ? 'border-[#F472B6]/70 bg-[#18103C] text-white shadow-[0_0_16px_-4px_rgba(236,72,153,0.35)]'
+                          : 'border-[#818CF8]/22 bg-[#070618]/85 text-[#D4C6FC] hover:border-[#C084FC]/50'
                       }`}
                     >
                       <span
                         className="h-4 w-4 rounded-full shrink-0"
                         style={{
-                          backgroundColor: opt.accentHex,
+                          background: `linear-gradient(135deg, ${opt.accentHex}, ${opt.brightHex})`,
                           boxShadow: `0 0 12px ${opt.accentHex}`,
                         }}
                       />
@@ -1762,7 +1819,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Memory Management &amp; Clear Chat History
               </h2>
               <p className="mt-0.5 text-sm text-[#A998C9]">
-                Each friend keeps completely separate conversations and long-term memories. Manage or clear either friend’s data independently.
+                Male Chat and Female Chat keep completely separate conversations and long-term memories. Manage or clear either chat’s data independently.
               </p>
             </div>
 

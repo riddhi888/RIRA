@@ -177,7 +177,7 @@ export async function saveCharacterProfileToCloud(
   try {
     const snap = await getDoc(docRef);
     const editableFields = {
-      name: clampString(profile.name, FIELD_LIMITS.CHARACTER_NAME_MAX, profile.id === 'male' ? 'Aarav' : 'Ananya'),
+      name: clampString(profile.name, FIELD_LIMITS.CHARACTER_NAME_MAX, profile.id === 'male' ? 'Male Chat' : 'Female Chat'),
       gender: profile.gender,
       statusText: clampString(profile.statusText, FIELD_LIMITS.STATUS_TEXT_MAX, 'Online'),
       personality: clampString(profile.personality, FIELD_LIMITS.PERSONALITY_MAX, 'Supportive best friend'),
