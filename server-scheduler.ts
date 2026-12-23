@@ -2,6 +2,15 @@ import fs from 'fs';
 import path from 'path';
 import * as webpush from 'web-push';
 import { GoogleGenAI } from '@google/genai';
+import {
+  clearProviderCooldown,
+  generateWithBackupProviders,
+  hasAnyConfiguredBackupProvider,
+  isProviderFallbackEligibleError,
+  isProviderInCooldown,
+  recordProviderCooldown,
+  redactProviderSecrets,
+} from './server-ai-providers.ts';
 
 export type CharacterSlot = 'male' | 'female';
 export type FrequencyMode = 'hourly' | 'low' | 'balanced' | 'frequent';
@@ -1197,14 +1206,86 @@ function isTooSimilarToRecent(candidate: string, recentList: string[]): boolean 
 }
 
 async function callProactiveModel(
-  ai: GoogleGenAI,
+  ai: GoogleGenAI | null,
   systemInstruction: string,
   promptText: string
 ): Promise<string> {
-  let interaction: Awaited<ReturnType<typeof ai.interactions.create>>;
-  const useFallbackFirst = Date.now() < proactiveHydrogenCooldownUntil;
-  if (useFallbackFirst) {
-    interaction = await ai.interactions.create(
+  const geminiModels: Array<{ model: string; thinkingLevel?: 'low' }> = [
+    { model: 'gemini-4-hydrogen', thinkingLevel: 'low' },
+    { model: 'gemini-3.5-flash-lite' },
+  ];
+
+  let lastGeminiError: unknown = null;
+
+  if (ai) {
+    // Only try Gemini models whose cooldown has elapsed — automatically retries Gemini once quota resets.
+    const availableGemini = geminiModels.filter(
+      (entry) => !isProviderInCooldown(`gemini:${entry.model}`)
+    );
+    const hasBackup = hasAnyConfiguredBackupProvider();
+    const candidates = availableGemini.length > 0 ? availableGemini : hasBackup ? [] : geminiModels;
+
+    for (const entry of candidates) {
+      try {
+        const interaction = await ai.interactions.create(
+          {
+            model: entry.model,
+            input: promptText,
+            system_instruction: systemInstruction,
+            ...(entry.thinkingLevel
+              ? { generation_config: { thinking_level: entry.thinkingLevel } }
+              : {}),
+            store: false,
+          },
+          { timeout_ms: 20_000, retries: { strategy: 'none' } }
+        );
+        clearProviderCooldown(`gemini:${entry.model}`);
+
+        let text = (interaction.output_text || '').trim();
+        if (!text && Array.isArray(interaction.steps)) {
+          text = interaction.steps
+            .filter((s) => s.type === 'model_output')
+            .flatMap((s) => s.content || [])
+            .filter((c): c is { type: 'text'; text: string } => c.type === 'text' && typeof c.text === 'string')
+            .map((c) => c.text)
+            .join('')
+            .trim();
+        }
+        if (text) {
+          return text
+            .replace(/<\/?[a-zA-Z][^>]*>/g, '')
+            .replace(/^["']|["']$/g, '')
+            .trim();
+        }
+      } catch (err) {
+        lastGeminiError = err;
+        if (isProviderFallbackEligibleError(err) || isSchedulerFallbackError(err)) {
+          recordProviderCooldown(`gemini:${entry.model}`, err);
+          continue;
+        }
+        if (!hasBackup) throw err;
+      }
+    }
+  }
+
+  // Automatic failover to free backup AI providers when Gemini is cooling down, rate-limited, or missing.
+  if (hasAnyConfiguredBackupProvider()) {
+    const backup = await generateWithBackupProviders({
+      systemInstruction,
+      promptInput: promptText,
+      jsonMode: false,
+      timeoutMs: 20_000,
+      maxTokens: 200,
+    });
+    return backup.text
+      .replace(/<\/?[a-zA-Z][^>]*>/g, '')
+      .replace(/^["']|["']$/g, '')
+      .trim();
+  }
+
+  // Last-resort probe of Gemini even if cooling down when no backups are configured.
+  if (ai && !lastGeminiError) {
+    const interaction = await ai.interactions.create(
       {
         model: 'gemini-3.5-flash-lite',
         input: promptText,
@@ -1213,63 +1294,31 @@ async function callProactiveModel(
       },
       { timeout_ms: 20_000, retries: { strategy: 'none' } }
     );
-  } else {
-    try {
-      interaction = await ai.interactions.create(
-        {
-          model: 'gemini-4-hydrogen',
-          input: promptText,
-          system_instruction: systemInstruction,
-          generation_config: {
-            thinking_level: 'low',
-          },
-          store: false,
-        },
-        { timeout_ms: 20_000, retries: { strategy: 'none' } }
-      );
-    } catch (err) {
-      if (isSchedulerFallbackError(err)) {
-        const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-        proactiveHydrogenCooldownUntil =
-          Date.now() +
-          (isSchedulerRateLimit(err)
-            ? msg.includes('per day')
-              ? 60 * 60_000
-              : 10 * 60_000
-            : 3 * 60_000);
-        interaction = await ai.interactions.create(
-          {
-            model: 'gemini-3.5-flash-lite',
-            input: promptText,
-            system_instruction: systemInstruction,
-            store: false,
-          },
-          { timeout_ms: 20_000, retries: { strategy: 'none' } }
-        );
-      } else {
-        throw err;
-      }
+    clearProviderCooldown('gemini:gemini-3.5-flash-lite');
+    let text = (interaction.output_text || '').trim();
+    if (!text && Array.isArray(interaction.steps)) {
+      text = interaction.steps
+        .filter((s) => s.type === 'model_output')
+        .flatMap((s) => s.content || [])
+        .filter((c): c is { type: 'text'; text: string } => c.type === 'text' && typeof c.text === 'string')
+        .map((c) => c.text)
+        .join('')
+        .trim();
     }
-  }
-
-  let text = (interaction.output_text || '').trim();
-  if (!text && Array.isArray(interaction.steps)) {
-    text = interaction.steps
-      .filter((s) => s.type === 'model_output')
-      .flatMap((s) => s.content || [])
-      .filter((c): c is { type: 'text'; text: string } => c.type === 'text' && typeof c.text === 'string')
-      .map((c) => c.text)
-      .join('')
+    return text
+      .replace(/<\/?[a-zA-Z][^>]*>/g, '')
+      .replace(/^["']|["']$/g, '')
       .trim();
   }
-  return text
-    .replace(/<\/?[a-zA-Z][^>]*>/g, '')
-    .replace(/^["']|["']$/g, '')
-    .trim();
+
+  throw (
+    lastGeminiError ||
+    new Error('No AI provider is currently available for scheduled messaging.')
+  );
 }
 
 async function generateProactiveMessage(
-  ai: GoogleGenAI,
+  ai: GoogleGenAI | null,
   record: ClientSchedulerRecord,
   characterId: CharacterSlot,
   slot: TimeSlot,
@@ -2070,7 +2119,7 @@ export function acknowledgeDeliveredMessages(
 }
 
 export async function triggerCharacterProactiveNow(
-  ai: GoogleGenAI,
+  ai: GoogleGenAI | null,
   clientId: string,
   characterId: CharacterSlot,
   ignoreQuietHours = false
@@ -2175,7 +2224,7 @@ export async function triggerCharacterProactiveNow(
   };
 }
 
-export async function runSchedulerTick(ai: GoogleGenAI): Promise<{
+export async function runSchedulerTick(ai: GoogleGenAI | null): Promise<{
   checked: number;
   sent: number;
 }> {
@@ -2325,7 +2374,7 @@ export async function runSchedulerTick(ai: GoogleGenAI): Promise<{
             nextAttempts === 1 ? 5 : nextAttempts === 2 ? 15 : nextAttempts === 3 ? 30 : 60;
           console.error(
             `Scheduler generation failed for ${record.clientId}/${cid} (attempt ${nextAttempts}, retrying in ${backoffMinutes}m):`,
-            err
+            redactProviderSecrets(err)
           );
           charSched.nextScheduledAt = nowMs + backoffMinutes * 60 * 1000;
           persistStore();

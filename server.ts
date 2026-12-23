@@ -27,6 +27,16 @@ import {
   type StyleProfileSnapshot,
   type UserEmotion,
 } from './server-scheduler.ts';
+import {
+  clearProviderCooldown,
+  generateWithBackupProviders,
+  getAIProviderSystemStatus,
+  getConfiguredBackupProviderCount,
+  hasAnyConfiguredBackupProvider,
+  isProviderInCooldown,
+  recordProviderCooldown,
+  redactProviderSecrets,
+} from './server-ai-providers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -130,10 +140,7 @@ const CHAT_MODEL_CHAIN = [
 const modelRateLimitUntil = new Map<string, number>();
 
 function redactSecrets(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).replace(
-    /AIza[0-9A-Za-z_-]{20,}/g,
-    '[REDACTED]'
-  );
+  return redactProviderSecrets(error);
 }
 
 function getErrorStatusCode(error: unknown): number {
@@ -161,7 +168,9 @@ function isRateLimitError(error: unknown): boolean {
 function isFallbackEligibleError(error: unknown): boolean {
   if (isRateLimitError(error)) return true;
   const status = getErrorStatusCode(error);
-  if (status === 502 || status === 503 || status === 504) return true;
+  if (status === 401 || status === 403 || status === 408 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
   const msg = (error instanceof Error ? error.message : String(error || '')).toUpperCase();
   return (
     msg.includes('503') ||
@@ -175,13 +184,17 @@ function isFallbackEligibleError(error: unknown): boolean {
   );
 }
 
-function getOrderedChatModels(preferFast = false): typeof CHAT_MODEL_CHAIN[number][] {
-  const now = Date.now();
+function getOrderedChatModels(
+  preferFast = false,
+  skipCoolingDownWhenBackupExists = false
+): typeof CHAT_MODEL_CHAIN[number][] {
   const baseOrder = preferFast ? [...CHAT_MODEL_CHAIN].reverse() : [...CHAT_MODEL_CHAIN];
   const available = baseOrder.filter(
-    (entry) => (modelRateLimitUntil.get(entry.model) || 0) <= now
+    (entry) => !isProviderInCooldown(`gemini:${entry.model}`)
   );
-  return available.length > 0 ? available : baseOrder;
+  if (available.length > 0) return available;
+  if (skipCoolingDownWhenBackupExists && hasAnyConfiguredBackupProvider()) return [];
+  return baseOrder;
 }
 
 const ALLOWED_TTS_VOICES = new Set(['Puck', 'Charon', 'Fenrir', 'Kore', 'Zephyr']);
@@ -1222,16 +1235,30 @@ async function createServer() {
   app.use(express.json({ limit: '12mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, hasGeminiKey: Boolean(getGeminiApiKey()) });
+    res.json({
+      ok: true,
+      hasGeminiKey: Boolean(getGeminiApiKey()),
+      hasBackupProvider: hasAnyConfiguredBackupProvider(),
+      backupProvidersCount: getConfiguredBackupProviderCount(),
+    });
+  });
+
+  app.get('/api/ai/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      ...getAIProviderSystemStatus(Boolean(getGeminiApiKey())),
+    });
   });
 
   app.post('/api/chat', async (req, res) => {
     try {
       const ai = getAiClient();
-      if (!ai) {
+      const hasBackup = hasAnyConfiguredBackupProvider();
+      if (!ai && !hasBackup) {
         return res.status(503).json({
           error:
-            'AI chat is not connected yet — GEMINI_API_KEY is missing on the server. Add your Gemini API key in Settings > Secrets, then tap Retry.',
+            'AI chat is not connected yet — GEMINI_API_KEY is missing on the server. Add your Gemini API key (or a free backup provider key) in Settings > Secrets, then tap Retry.',
           code: 'MISSING_API_KEY',
           retryable: true,
         });
@@ -1352,15 +1379,16 @@ async function createServer() {
         cleanMessage,
       ].join('\n');
 
-      const modelsToTry = getOrderedChatModels(isVoiceCall);
-      let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+      const modelsToTry = ai ? getOrderedChatModels(isVoiceCall, hasBackup) : [];
+      let rawText = '';
+      let usedProvider = 'gemini';
       let lastModelError: unknown = null;
 
       for (let i = 0; i < modelsToTry.length; i++) {
         const entry = modelsToTry[i];
         try {
-          interaction = await withRetry(() =>
-            ai.interactions.create(
+          const interaction = await withRetry(() =>
+            ai!.interactions.create(
               {
                 model: entry.model,
                 input: promptInput,
@@ -1427,30 +1455,51 @@ async function createServer() {
               }
             )
           );
+          clearProviderCooldown(`gemini:${entry.model}`);
+          rawText = extractInteractionText(interaction);
+          usedProvider = 'gemini';
           break;
         } catch (err) {
           lastModelError = err;
           if (isFallbackEligibleError(err)) {
-            const errText = (err instanceof Error ? err.message : String(err)).toLowerCase();
-            const cooldownMs = isRateLimitError(err)
-              ? errText.includes('per day')
-                ? 60 * 60_000
-                : 10 * 60_000
-              : 3 * 60_000;
-            modelRateLimitUntil.set(entry.model, Date.now() + cooldownMs);
-            if (i < modelsToTry.length - 1) {
+            recordProviderCooldown(`gemini:${entry.model}`, err);
+            modelRateLimitUntil.set(entry.model, Date.now() + 60_000);
+            if (i < modelsToTry.length - 1 || hasBackup) {
               continue;
             }
           }
-          throw err;
+          if (!hasBackup) {
+            throw err;
+          }
         }
       }
 
-      if (!interaction) {
-        throw lastModelError || new Error('Failed to obtain Gemini interaction response.');
+      // Automatic failover to free backup AI providers if Gemini is rate-limited, cooling down, or failed.
+      if (!rawText && hasBackup) {
+        try {
+          const jsonSchemaHint =
+            '\n\nJSON SCHEMA:\n{\n  "reply": "Short, natural, emotionally tuned human best-friend reply (1-2 sentences normally, max 3 for comfort/advice) matching the character persona and user language.",\n  "detectedEmotion": "happy" | "sad" | "angry" | "lonely" | "tired" | "excited" | "neutral",\n  "memoriesToSave": [{ "content": "Concise 1-sentence third-person memory fact.", "category": "Personal" | "Interests" | "Favorites" | "Preferences" | "Events" | "Emotional" | "Conversations" | "Inside Jokes" | "Goals" | "Moments" }]\n}';
+          const backupResult = await generateWithBackupProviders({
+            systemInstruction: `${systemInstruction}${jsonSchemaHint}`,
+            promptInput,
+            jsonMode: true,
+            preferFast: isVoiceCall,
+            timeoutMs: 22_000,
+          });
+          rawText = backupResult.text;
+          usedProvider = backupResult.provider;
+        } catch (backupErr) {
+          console.error('Free backup AI providers failed for /api/chat:', redactSecrets(backupErr));
+          if (!lastModelError) {
+            lastModelError = backupErr;
+          }
+        }
       }
 
-      const rawText = extractInteractionText(interaction);
+      if (!rawText) {
+        throw lastModelError || new Error('Failed to obtain AI response.');
+      }
+
       let parsed = parseChatModelOutput(rawText);
 
       if (!parsed || !parsed.reply) {
@@ -1491,21 +1540,37 @@ async function createServer() {
         (prevAssistantReply && prevAssistantReply === lowerReply.trim());
 
       if (looksBotLike && !isVoiceCall) {
+        const rewriteInput = `${promptInput}\n\nIMPORTANT REWRITE: Your previous draft ("${parsed.reply}") sounded too ${looksLecturing ? 'preachy, lecturing, or dismissive of their feelings' : 'robotic, repetitive, or like customer support'}. Rewrite it in 1-2 short, genuinely empathetic, natural human best-friend sentences in the user's exact language.`;
         try {
-          const rewrite = await ai.interactions.create(
-            {
-              model: CHAT_MODEL_CHAIN[CHAT_MODEL_CHAIN.length - 1].model,
-              system_instruction: systemInstruction,
-              input: `${promptInput}\n\nIMPORTANT REWRITE: Your previous draft ("${parsed.reply}") sounded too ${looksLecturing ? 'preachy, lecturing, or dismissive of their feelings' : 'robotic, repetitive, or like customer support'}. Rewrite it in 1-2 short, genuinely empathetic, natural human best-friend sentences in the user's exact language.`,
-              store: false,
-            },
-            { timeout_ms: 12_000, retries: { strategy: 'none' } }
-          );
-          const rewritten = extractInteractionText(rewrite)
-            .replace(/^["']|["']$/g, '')
-            .trim();
-          if (rewritten) {
-            parsed = { ...parsed, reply: rewritten };
+          if (ai && usedProvider === 'gemini' && !isProviderInCooldown('gemini:gemini-3.5-flash-lite')) {
+            const rewrite = await ai.interactions.create(
+              {
+                model: CHAT_MODEL_CHAIN[CHAT_MODEL_CHAIN.length - 1].model,
+                system_instruction: systemInstruction,
+                input: rewriteInput,
+                store: false,
+              },
+              { timeout_ms: 12_000, retries: { strategy: 'none' } }
+            );
+            const rewritten = extractInteractionText(rewrite)
+              .replace(/^["']|["']$/g, '')
+              .trim();
+            if (rewritten) {
+              parsed = { ...parsed, reply: rewritten };
+            }
+          } else if (hasBackup) {
+            const rewriteBackup = await generateWithBackupProviders({
+              systemInstruction,
+              promptInput: rewriteInput,
+              jsonMode: false,
+              preferFast: true,
+              timeoutMs: 12_000,
+              maxTokens: 200,
+            });
+            const rewritten = rewriteBackup.text.replace(/^["']|["']$/g, '').trim();
+            if (rewritten) {
+              parsed = { ...parsed, reply: rewritten };
+            }
           }
         } catch {
           // Keep original parsed reply if optional rewrite fails
@@ -1531,10 +1596,11 @@ async function createServer() {
   app.post('/api/whatsapp/analyze', async (req, res) => {
     try {
       const ai = getAiClient();
-      if (!ai) {
+      const hasBackup = hasAnyConfiguredBackupProvider();
+      if (!ai && !hasBackup) {
         return res.status(503).json({
           error:
-            'WhatsApp style analysis requires GEMINI_API_KEY configured on the server in Settings > Secrets.',
+            'WhatsApp style analysis requires GEMINI_API_KEY (or a free backup AI key) configured on the server in Settings > Secrets.',
           code: 'MISSING_API_KEY',
         });
       }
@@ -1681,15 +1747,15 @@ async function createServer() {
         ],
       };
 
-      const modelsToTry = getOrderedChatModels();
-      let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+      const modelsToTry = ai ? getOrderedChatModels(false, hasBackup) : [];
+      let rawText = '';
       let lastModelError: unknown = null;
 
       for (let i = 0; i < modelsToTry.length; i++) {
         const entry = modelsToTry[i];
         try {
-          interaction = await withRetry(() =>
-            ai.interactions.create(
+          const interaction = await withRetry(() =>
+            ai!.interactions.create(
               {
                 model: entry.model,
                 input: promptInput,
@@ -1710,28 +1776,39 @@ async function createServer() {
               }
             )
           );
+          clearProviderCooldown(`gemini:${entry.model}`);
+          rawText = extractInteractionText(interaction).trim();
           break;
         } catch (err) {
           lastModelError = err;
           if (isFallbackEligibleError(err)) {
-            const errText = (err instanceof Error ? err.message : String(err)).toLowerCase();
-            const cooldownMs = isRateLimitError(err)
-              ? errText.includes('per day')
-                ? 60 * 60_000
-                : 10 * 60_000
-              : 3 * 60_000;
-            modelRateLimitUntil.set(entry.model, Date.now() + cooldownMs);
-            if (i < modelsToTry.length - 1) continue;
+            recordProviderCooldown(`gemini:${entry.model}`, err);
+            modelRateLimitUntil.set(entry.model, Date.now() + 60_000);
+            if (i < modelsToTry.length - 1 || hasBackup) continue;
           }
-          throw err;
+          if (!hasBackup) throw err;
         }
       }
 
-      if (!interaction) {
+      if (!rawText && hasBackup) {
+        try {
+          const backupStyle = await generateWithBackupProviders({
+            systemInstruction: `${systemInstruction}\n\nJSON KEYS REQUIRED: ${JSON.stringify(styleSchema.required)}`,
+            promptInput,
+            jsonMode: true,
+            timeoutMs: 24_000,
+            maxTokens: 1200,
+          });
+          rawText = backupStyle.text.trim();
+        } catch (backupErr) {
+          if (!lastModelError) lastModelError = backupErr;
+        }
+      }
+
+      if (!rawText) {
         throw lastModelError || new Error('Style analysis returned no output.');
       }
 
-      const rawText = extractInteractionText(interaction).trim();
       const fenceMatch = rawText.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
       const unwrapped = fenceMatch ? fenceMatch[1].trim() : rawText;
 
@@ -2207,10 +2284,10 @@ async function createServer() {
   app.post('/api/schedule/trigger', async (req, res) => {
     try {
       const ai = getAiClient();
-      if (!ai) {
+      if (!ai && !hasAnyConfiguredBackupProvider()) {
         return res.status(503).json({
           error:
-            'GEMINI_API_KEY is not configured on the server. Add your Gemini API key in Settings > Secrets.',
+            'GEMINI_API_KEY is not configured on the server. Add your Gemini API key (or a free backup AI key) in Settings > Secrets.',
           code: 'MISSING_API_KEY',
         });
       }
@@ -2265,7 +2342,7 @@ async function createServer() {
         }
       }
       const ai = getAiClient();
-      if (!ai) {
+      if (!ai && !hasAnyConfiguredBackupProvider()) {
         return res.json({ ok: true, checked: 0, sent: 0 });
       }
       const stats = await runSchedulerTick(ai);
@@ -2745,15 +2822,15 @@ async function createServer() {
     // Run autonomous scheduler loop on the Node.js server
     setTimeout(() => {
       const ai = getAiClient();
-      if (ai) {
-        void runSchedulerTick(ai).catch((err) => console.error('Initial scheduler tick failed:', err));
+      if (ai || hasAnyConfiguredBackupProvider()) {
+        void runSchedulerTick(ai).catch((err) => console.error('Initial scheduler tick failed:', redactSecrets(err)));
       }
     }, 8_000);
 
     setInterval(() => {
       const ai = getAiClient();
-      if (ai) {
-        void runSchedulerTick(ai).catch((err) => console.error('Scheduled tick failed:', err));
+      if (ai || hasAnyConfiguredBackupProvider()) {
+        void runSchedulerTick(ai).catch((err) => console.error('Scheduled tick failed:', redactSecrets(err)));
       }
     }, 30_000);
   });
