@@ -27,6 +27,7 @@ export interface StartLiveCallOptions {
   history: ChatMessage[];
   memories: MemoryItem[];
   styleProfile: WhatsAppStyleProfile | null;
+  matureModeEnabled?: boolean;
   sendGreeting?: boolean;
 }
 
@@ -587,6 +588,7 @@ export function useGeminiLiveCall({
               pinned: m.pinned,
             })),
             styleProfile: opts.styleProfile,
+            matureModeEnabled: Boolean(opts.matureModeEnabled),
             sendGreeting: opts.sendGreeting !== false,
           })
         );

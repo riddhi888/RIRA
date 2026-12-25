@@ -43,6 +43,7 @@ interface VoiceCallViewProps {
   messages: ChatMessage[];
   memories?: MemoryItem[];
   styleProfile?: WhatsAppStyleProfile | null;
+  matureModeEnabled?: boolean;
   settings: UserSettings;
   voicePrefs: VoicePreferences;
   isThinking: boolean;
@@ -94,6 +95,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
   messages,
   memories = [],
   styleProfile = null,
+  matureModeEnabled = false,
   settings,
   voicePrefs,
   isThinking,
@@ -488,6 +490,7 @@ export const VoiceCallView: React.FC<VoiceCallViewProps> = ({
       history: messages,
       memories,
       styleProfile,
+      matureModeEnabled: Boolean(matureModeEnabled),
       sendGreeting: true,
     });
 

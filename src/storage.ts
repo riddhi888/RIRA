@@ -29,6 +29,7 @@ const STORAGE_KEYS = {
   MEMORIES_FEMALE: 'mbf_memories_female_v1',
   STYLE_MALE: 'mbf_whatsapp_style_male_v1',
   STYLE_FEMALE: 'mbf_whatsapp_style_female_v1',
+  MATURE_MODE: 'rira_mature_mode_v1',
 } as const;
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -210,6 +211,22 @@ export function loadLocalSettings(): UserSettings {
 
 export function saveLocalSettings(settings: UserSettings): void {
   localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+}
+
+export function loadMatureModeEnabled(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.MATURE_MODE) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveMatureModeEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.MATURE_MODE, enabled ? 'true' : 'false');
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export const DEFAULT_VOICE_PREFERENCES: VoicePreferences = {

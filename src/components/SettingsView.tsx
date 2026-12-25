@@ -20,6 +20,7 @@ import {
   Palette,
   RefreshCw,
   Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -78,9 +79,11 @@ interface SettingsViewProps {
   messagesByChar: Record<CharacterId, ChatMessage[]>;
   memoriesByChar: Record<CharacterId, MemoryItem[]>;
   styleProfilesByChar: Record<CharacterId, WhatsAppStyleProfile | null>;
+  matureModeEnabled: boolean;
   initialSection?: SettingsSection;
   initialStyleCharId?: CharacterId;
   onUpdateSettings: (next: UserSettings) => Promise<void> | void;
+  onToggleMatureMode: (enabled: boolean) => void;
   onUpdateCharacter: (updated: CharacterProfile) => Promise<void> | void;
   onUpdateVoicePrefs: (next: VoicePreferences) => void;
   onUpdateThemePrefs: (next: DarkThemePreferences) => void;
@@ -190,9 +193,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   messagesByChar,
   memoriesByChar,
   styleProfilesByChar,
+  matureModeEnabled,
   initialSection = 'all',
   initialStyleCharId = 'male',
   onUpdateSettings,
+  onToggleMatureMode,
   onUpdateCharacter,
   onUpdateVoicePrefs,
   onUpdateThemePrefs,
@@ -210,6 +215,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onNotify,
 }) => {
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection);
+  const [confirmMatureMode, setConfirmMatureMode] = useState(false);
 
   useEffect(() => {
     if (initialSection === 'whatsapp') {
@@ -881,6 +887,86 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               );
             })}
+          </div>
+
+          {/* Optional 18+ Mature Conversation Mode (Private, Device-Local) */}
+          <div className="rounded-2xl border border-[#A855F7]/25 bg-[#0A0312] p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="h-10 w-10 rounded-xl bg-[#18052B] border border-[#A855F7]/35 flex items-center justify-center shrink-0">
+                  <ShieldCheck
+                    className={`w-5 h-5 ${matureModeEnabled ? 'text-[#E879F9]' : 'text-[#C084FC]'}`}
+                  />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-white flex flex-wrap items-center gap-2">
+                    <span>18+ Mature Conversation Mode</span>
+                    <span
+                      className={`text-xs font-medium ${
+                        matureModeEnabled ? 'text-[#E879F9]' : 'text-[#A998C9]'
+                      }`}
+                    >
+                      {matureModeEnabled ? 'ON' : 'OFF'}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-[#A998C9] leading-relaxed">
+                    Optional mode for consenting adults (18+) covering adult relationships, intimacy, sexual wellness, bold romantic flirting, and mature romantic roleplay. Stored privately on this device only.
+                  </p>
+                </div>
+              </div>
+
+              {matureModeEnabled ? (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={true}
+                  onClick={() => {
+                    setConfirmMatureMode(false);
+                    onToggleMatureMode(false);
+                  }}
+                  className="min-h-[42px] px-4 rounded-xl text-xs font-semibold border border-[#E879F9]/55 bg-[#24073E] text-white hover:bg-[#310A54] transition-all shrink-0 whitespace-nowrap"
+                >
+                  Turn Off
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={false}
+                  onClick={() => setConfirmMatureMode(true)}
+                  className="min-h-[42px] px-4 rounded-xl text-xs font-semibold border border-[#A855F7]/35 bg-[#140524] text-[#E9D5FF] hover:border-[#E879F9]/60 hover:text-white transition-all shrink-0 whitespace-nowrap"
+                >
+                  Enable (18+)
+                </button>
+              )}
+            </div>
+
+            {!matureModeEnabled && confirmMatureMode && (
+              <div className="pt-3 border-t border-[#A855F7]/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-[#D8CCF5] leading-relaxed">
+                  Please confirm you are 18 or older. Consenting adults only — consent is never assumed, existing chat personalities stay unchanged, and sensitive details are kept private.
+                </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmMatureMode(false)}
+                    className="min-h-[40px] px-3.5 rounded-xl border border-[#A855F7]/25 bg-[#050505] text-xs font-medium text-[#C4B5FD] hover:text-white transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmMatureMode(false);
+                      onToggleMatureMode(true);
+                    }}
+                    className="min-h-[40px] px-4 rounded-xl neon-button text-xs font-semibold text-white whitespace-nowrap"
+                  >
+                    Confirm 18+ &amp; Turn On
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </section>
       )}

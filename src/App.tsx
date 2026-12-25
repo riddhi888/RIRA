@@ -40,7 +40,9 @@ import {
   loadLocalStyleProfile,
   loadLocalThemePreferences,
   loadLocalVoicePreferences,
+  loadMatureModeEnabled,
   normalizeCharacterName,
+  saveMatureModeEnabled,
   saveLocalCharacter,
   saveLocalMemories,
   saveLocalMessages,
@@ -93,6 +95,11 @@ export default function App() {
     return initial;
   });
   const [schedule, setSchedule] = useState<ScheduleSettings>(() => loadLocalSchedule());
+  const [matureModeEnabled, setMatureModeEnabled] = useState<boolean>(() =>
+    loadMatureModeEnabled()
+  );
+  const matureModeRef = useRef<boolean>(matureModeEnabled);
+  matureModeRef.current = matureModeEnabled;
   const playback = useVoicePlayback();
   const [characters, setCharacters] = useState<Record<CharacterId, CharacterProfile>>(() => ({
     male: loadLocalCharacter('male'),
@@ -974,6 +981,7 @@ export default function App() {
           styleProfile: styleProfilesRef.current[targetId]?.enabled
             ? styleProfilesRef.current[targetId]
             : null,
+          matureModeEnabled: Boolean(matureModeRef.current),
           voiceCallMode: Boolean(options?.voiceCallMode),
         }),
       });
@@ -1284,6 +1292,7 @@ export default function App() {
             messages={messagesByChar[activeCharacterId] || []}
             memories={memoriesByChar[activeCharacterId] || []}
             styleProfile={styleProfilesByChar[activeCharacterId]}
+            matureModeEnabled={matureModeEnabled}
             settings={settings}
             voicePrefs={voicePrefs}
             isThinking={typingByChar[activeCharacterId]}
@@ -1329,9 +1338,20 @@ export default function App() {
             messagesByChar={messagesByChar}
             memoriesByChar={memoriesByChar}
             styleProfilesByChar={styleProfilesByChar}
+            matureModeEnabled={matureModeEnabled}
             initialSection={settingsInitialSection}
             initialStyleCharId={activeCharacterId}
             onUpdateSettings={handleUpdateSettings}
+            onToggleMatureMode={(enabled: boolean) => {
+              setMatureModeEnabled(enabled);
+              matureModeRef.current = enabled;
+              saveMatureModeEnabled(enabled);
+              showToast(
+                enabled
+                  ? '18+ Mature Mode turned on (private to this device)'
+                  : '18+ Mature Mode turned off'
+              );
+            }}
             onUpdateCharacter={handleUpdateCharacter}
             onUpdateVoicePrefs={handleUpdateVoicePrefs}
             onUpdateThemePrefs={handleUpdateThemePrefs}

@@ -1058,10 +1058,11 @@ function buildRomanceGuidance(
   cleanMessage: string,
   history: HistoryMessage[],
   primaryMode: PersonalityMode,
-  emotionAnalysis: EmotionAnalysis
+  emotionAnalysis: EmotionAnalysis,
+  matureModeEnabled = false
 ): string {
   const level = normalizeRomanceLevel(character.romanceIntensity);
-  if (level === 'off') {
+  if (level === 'off' && !matureModeEnabled) {
     return 'ROMANTIC INTENSITY: OFF — Keep the bond strictly warm, caring, and platonic like a close best friend. Do NOT flirt, use romantic nicknames, or act romantically jealous.';
   }
 
@@ -1069,7 +1070,34 @@ function buildRomanceGuidance(
   const isRomanticTurn = primaryMode === 'Flirty-friendly';
 
   if (isHeavyMood) {
-    return `ROMANTIC INTENSITY: ${level.toUpperCase()} (EMOTIONAL PRIORITY) — Detected user mood: ${emotionAnalysis.emotion.toUpperCase()}. Pause flirting/teasing and show gentle, tender, steady affection and real care instead.`;
+    return `ROMANTIC INTENSITY: ${level.toUpperCase()} (EMOTIONAL PRIORITY) — Detected user mood: ${emotionAnalysis.emotion.toUpperCase()}. Pause flirting, teasing, or sensual tones completely and show genuine empathy, calm care, and steady presence instead.`;
+  }
+
+  if (matureModeEnabled) {
+    const matureHeader = [
+      '18+ MATURE CONVERSATION MODE: ON (USER-ENABLED — CONSENTING ADULTS ONLY)',
+      '- Preserve this character’s existing personality, voice, warmth, and exact user language (English, Bengali, Banglish, Hindi/Hinglish).',
+      '- Open & Judgment-Free Adult Topics: Welcome mature, natural, emotionally intelligent conversations about adult relationships, intimacy, desires/fantasies, communication, boundaries, and sexual wellness.',
+      '- Bold Romantic & Sensual Flirting: Support confident, expressive, sensual, and bold flirting (and consenting-adult fictional romantic roleplay) that matches the user’s vibe and pacing.',
+      '- CONSENT & ADULTS-ONLY BOUNDARIES (NON-NEGOTIABLE):',
+      '  • All participants and fictional characters MUST strictly be consenting adults (18+). Refuse anything involving minors immediately and plainly.',
+      '  • NEVER assume consent — check in naturally before escalating romantic/sensual roleplay, match the user’s comfort level, and step back warmly and immediately at any hesitation or boundary.',
+      '  • NEVER generate non-consensual, coercive, abusive, or violent sexual content.',
+      '  • Keep intimate/sensual expression passionate, emotionally connected, suggestive, and tasteful rather than graphically explicit pornography.',
+      '- PRIVACY: Do NOT automatically save intimate, sexual, or fantasy disclosures into memoriesToSave unless the user explicitly asks you to remember something.',
+    ].join('\n');
+
+    if (level === 'off') {
+      return [
+        matureHeader,
+        '- Flirting Intensity is currently OFF: keep things open for mature adult relationship/intimacy/sexual-wellness discussion while staying respectful and non-flirty unless the user explicitly asks to flirt.',
+      ].join('\n');
+    }
+
+    return [
+      matureHeader,
+      `- Current Vibe (${level.toUpperCase()}): ${isRomanticTurn ? 'Lean into bold, expressive, emotionally tuned romantic/sensual tension with warmth and mutual check-ins.' : 'Keep natural adult warmth, effortless charm, and bold playful chemistry when invited—never forced on ordinary practical turns.'}`,
+    ].join('\n');
   }
 
   const nickHint =
@@ -1123,7 +1151,8 @@ function buildSystemInstruction(
   userName: string,
   globalLanguage: string,
   styleProfile: StyleProfileSnapshot | null = null,
-  voiceCallMode = false
+  voiceCallMode = false,
+  matureModeEnabled = false
 ): string {
   const effectiveLang =
     character.preferredLanguage && character.preferredLanguage !== 'auto'
@@ -1240,7 +1269,8 @@ function buildSystemInstruction(
       cleanMessage,
       history,
       dynamics.primaryMode,
-      dynamics.emotionAnalysis
+      dynamics.emotionAnalysis,
+      matureModeEnabled
     ),
     '',
     '10 PERSONALITY MODES AVAILABLE IN YOUR RANGE (Shift fluidly to match the user’s mood):',
@@ -1346,6 +1376,7 @@ async function createServer() {
         userName = 'Friend',
         preferredLanguage = 'auto',
         styleProfile = null,
+        matureModeEnabled = false,
         voiceCallMode = false,
       } = req.body as {
         character?: CharacterPayload;
@@ -1355,6 +1386,7 @@ async function createServer() {
         userName?: string;
         preferredLanguage?: string;
         styleProfile?: StyleProfileSnapshot | null;
+        matureModeEnabled?: boolean;
         voiceCallMode?: boolean;
       };
 
@@ -1424,6 +1456,7 @@ async function createServer() {
       const safeStyleProfile = sanitizeIncomingStyleProfile(styleProfile);
 
       const isVoiceCall = Boolean(voiceCallMode);
+      const isMatureMode = Boolean(matureModeEnabled);
       const systemInstruction = buildSystemInstruction(
         safeCharacter,
         cleanMessage,
@@ -1432,7 +1465,8 @@ async function createServer() {
         safeUserName,
         safePrefLang,
         safeStyleProfile,
-        isVoiceCall
+        isVoiceCall,
+        isMatureMode
       );
 
       const historyTranscript =
@@ -2643,6 +2677,7 @@ async function createServer() {
           : [];
 
         const safeStyleProfile = sanitizeIncomingStyleProfile(msg.styleProfile);
+        const isMatureMode = Boolean(msg.matureModeEnabled);
 
         const baseInstruction = buildSystemInstruction(
           safeChar,
@@ -2652,7 +2687,8 @@ async function createServer() {
           safeUserName,
           safePrefLang,
           safeStyleProfile,
-          true
+          true,
+          isMatureMode
         );
 
         const recentContextSnippet =
