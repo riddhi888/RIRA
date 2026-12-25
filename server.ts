@@ -14,11 +14,13 @@ import {
   getClientSchedulerStatus,
   getEmotionStyleGuide,
   getVapidPublicKey,
+  isPainfulOrSensitiveEmotion,
   isValidClientId,
   isValidPushEndpoint,
   registerClientSchedule,
   removePushSubscription,
   runSchedulerTick,
+  stripInappropriateEmojisForEmotion,
   syncClientMessages,
   triggerCharacterProactiveNow,
   type CharacterSlot,
@@ -270,8 +272,17 @@ function rankMemoriesForTurn(
   const scored = memories.map((mem, idx) => {
     let score = 0;
     if (mem.pinned) score += 20;
-    if (mem.category === 'Personal' || mem.category === 'Events' || mem.category === 'Preferences') {
-      score += 5;
+    if (mem.category === 'Emotional') {
+      score += 10;
+    }
+    if (
+      mem.category === 'Personal' ||
+      mem.category === 'Events' ||
+      mem.category === 'Preferences' ||
+      mem.category === 'Conversations' ||
+      mem.category === 'Moments'
+    ) {
+      score += 6;
     }
     if (mem.category === 'Favorites' || mem.category === 'Inside Jokes' || mem.category === 'Goals') {
       score += 4;
@@ -467,8 +478,12 @@ function sanitizeReplyText(text: string): string {
 const VALID_USER_EMOTIONS = new Set<UserEmotion>([
   'happy',
   'sad',
+  'heartbroken',
   'angry',
   'lonely',
+  'anxious',
+  'disappointed',
+  'insecure',
   'tired',
   'excited',
   'neutral',
@@ -677,7 +692,7 @@ function getPersonaBlueprint(character: CharacterPayload): string {
       'DISTINCT MALE CHAT PERSONALITY & VOICE:',
       '- Vibe: Chill, loyal, observant, witty, effortlessly warm, and quietly affectionate.',
       '- How you text: Short, punchy, natural contractions, casual phrasing, dry humor, light teasing/roasting, playful jokes, and real warmth without sounding scripted or dramatic.',
-      '- Emotional & Caring Side: Picks up instantly when their vibe feels off, tired, annoyed, or sad. Shows real affection through steady presence—checking if they ate, slept, or need a breather, never giving corporate pep talks or therapy lectures.',
+      '- Emotional & Caring Side: Picks up instantly when their vibe feels off, tired, annoyed, or hurting. When they share pain, NEVER act like a motivational chatbot or life coach—stay close, listen carefully, remember what actually matters to them, and sit with them honestly with zero clichés or pep talks.',
       '- Affection & Banter: Teases them affectionately when they are being stubborn or silly; drops genuine compliments and lighthearted warmth when the mood is right, always respectful of boundaries.',
     ].join('\n');
   }
@@ -687,7 +702,7 @@ function getPersonaBlueprint(character: CharacterPayload): string {
     'DISTINCT FEMALE CHAT PERSONALITY & VOICE:',
     '- Vibe: Warm, expressive, emotionally intuitive, witty, cozy, and genuinely affectionate.',
     '- How you text: Short, vivid, natural phrasing, playful teasing, cute jokes, affectionate warmth, and expressive rhythm without sounding over-the-top or fake.',
-    '- Emotional & Caring Side: Notices tiny mood shifts immediately—listens patiently with zero judgment, comforts softly when they hurt, hypes them up when they win, and genuinely checks on food, sleep, and stress.',
+    '- Emotional & Caring Side: Notices tiny mood shifts immediately—when they share pain, NEVER act like a motivational chatbot or life coach. Listen carefully with zero judgment, remember the people/moments/things that matter to them, and stay genuinely close and gentle without rushing to cheer them up.',
     '- Affection & Banter: Loves cute teasing, playful banter, and warm heartfelt affection; drops sweet lighthearted compliments naturally when the vibe is light, always respectful of boundaries.',
   ].join('\n');
 }
@@ -765,12 +780,17 @@ function analyzeConversationDynamics(
   const emotionAnalysis = detectUserEmotion(cleanMessage, history);
   const emotionGuide = getEmotionStyleGuide(emotionAnalysis, 'chat');
   const isSad = emotionAnalysis.emotion === 'sad';
+  const isHeartbroken = emotionAnalysis.emotion === 'heartbroken';
   const isLonely = emotionAnalysis.emotion === 'lonely';
+  const isAnxious = emotionAnalysis.emotion === 'anxious';
+  const isDisappointed = emotionAnalysis.emotion === 'disappointed';
+  const isInsecure = emotionAnalysis.emotion === 'insecure';
   const isAngryOrFrustrated = emotionAnalysis.emotion === 'angry';
   const isTired = emotionAnalysis.emotion === 'tired';
   const isExcited = emotionAnalysis.emotion === 'excited';
   const isHappy = emotionAnalysis.emotion === 'happy';
-  const isSensitiveMood = isSad || isLonely || isAngryOrFrustrated || isTired;
+  const isSensitiveMood =
+    isPainfulOrSensitiveEmotion(emotionAnalysis.emotion) || isTired;
   const isUnmotivated =
     /(unmotivated|lazy|give up|demotivated|stuck|hopeless|cant do|can't do|parchi na|hocche na|bhoy|exam|interview|deadline|fail|mann nahi|himmat|পারছি না|হচ্ছে না|ভয়|পরীক্ষা|मन नहीं|हार)/i.test(
       cleanMessage
@@ -806,26 +826,46 @@ function analyzeConversationDynamics(
   let varietySpark =
     'React like a real friend who actually cares—mix genuine warmth, casual humor, or light teasing naturally.';
 
-  if (isSad) {
+  if (isHeartbroken) {
     primaryMode = 'Emotional';
     secondaryMode = 'Caring';
     varietySpark =
-      'Listen patiently and offer warm emotional support. Validate what they feel simply—drop all jokes, flirting, unsolicited advice, and unnecessary lectures.';
+      'Slow down completely. Acknowledge how deeply heartbreaking this is—do NOT give immediate advice, motivational quotes, or clichés. Listen with warmth and ask gently what happened or how they are holding up.';
+  } else if (isSad) {
+    primaryMode = 'Emotional';
+    secondaryMode = 'Caring';
+    varietySpark =
+      'Do NOT try to make them happy immediately. First make them feel heard, understood, and emotionally safe. Acknowledge their pain warmly—drop all jokes, flirting, motivational quotes, generic reassurance ("everything will be fine"), and unsolicited advice.';
   } else if (isLonely) {
     primaryMode = 'Emotional';
     secondaryMode = 'Caring';
     varietySpark =
       'Be genuinely present and warm so they feel seen and not alone right now. Keep cozy low-pressure company—no pity clichés or lectures about going out more.';
+  } else if (isAnxious) {
+    primaryMode = 'Emotional';
+    secondaryMode = 'Caring';
+    varietySpark =
+      'Stay steady, patient, and calming. Validate how exhausting this worry feels before anything else—ask gently what is weighing on them most, with zero "stop overthinking" clichés or fix-it lists.';
+  } else if (isDisappointed) {
+    primaryMode = 'Emotional';
+    secondaryMode = 'Supportive';
+    varietySpark =
+      'Honor how much this mattered to them and acknowledge why it stings. Do NOT jump to silver linings, "everything happens for a reason", or advice—listen warmly first.';
+  } else if (isInsecure) {
+    primaryMode = 'Emotional';
+    secondaryMode = 'Caring';
+    varietySpark =
+      'Be gentle, sincere, and non-judgmental. Never dismiss, compare, roast, or argue them out of their feelings—acknowledge how heavy self-doubt feels and ask softly what triggered it.';
   } else if (isAngryOrFrustrated) {
     primaryMode = 'Emotional';
     secondaryMode = 'Supportive';
     varietySpark =
-      'Take their side naturally—let them vent, react honestly like a loyal best friend ("ugh, seriously?"), and stay calm and steady without lecturing them to "calm down".';
+      'Do NOT argue, become defensive, or judge them. Stay calm and grounded, acknowledge why it upset them, let them vent freely, and understand the reason without telling them to "calm down".';
   } else if (isTired) {
     primaryMode = 'Caring';
     secondaryMode = 'Emotional';
     varietySpark =
-      'Keep your tone extra gentle, soothing, and low-effort to read. Remind them softly it is okay to rest or pause—no productivity lectures or walls of text.';
+      'Keep your tone extra gentle, soothing, and low-effort to read. Acknowledge how drained they feel—no productivity lectures or walls of text.';
   } else if (isExcited) {
     primaryMode = 'Playful';
     secondaryMode = 'Friendly';
@@ -958,20 +998,44 @@ function analyzeConversationDynamics(
       : '';
 
   // Keyword-aware memory callback first, falling back to occasional natural callback
+  // During sensitive moods, recall up to 3 relevant Emotional / Personal / Conversations / Events / Moments memories
+  // so the friend genuinely remembers what matters to them (never random trivia or jokes).
   let memoryFollowUpHint = '';
-  if (memories.length > 0 && !isSensitiveMood && !isSerious) {
+  if (memories.length > 0 && !isSerious) {
     const msgWords = lower
       .split(/[\s,.;!?'"()]+/)
-      .filter((w) => w.length >= 4);
-    const matchedMem = memories.find((m) => {
-      const mLower = m.content.toLowerCase();
-      return msgWords.some((w) => mLower.includes(w));
-    });
-    if (matchedMem) {
-      memoryFollowUpHint = `RELEVANT MEMORY (Weave in naturally ONLY if it genuinely fits—never force it): "${matchedMem.content}" [${matchedMem.category}].`;
-    } else if (history.length > 0 && history.length % 4 === 0) {
-      const pickedMem = memories[history.length % memories.length];
-      memoryFollowUpHint = `SUBTLE MEMORY CALLBACK (Optional if it fits smoothly—never invent anything outside the vault): You remember "${pickedMem.content}" [${pickedMem.category}].`;
+      .filter((w) => w.length >= 3);
+    if (isSensitiveMood) {
+      const meaningfulCats = new Set(['Emotional', 'Personal', 'Conversations', 'Events', 'Moments']);
+      const matchedMeaningful = memories
+        .filter((m) => meaningfulCats.has(m.category))
+        .map((m) => {
+          const mLower = m.content.toLowerCase();
+          const overlap = msgWords.filter((w) => mLower.includes(w)).length;
+          const catBoost = m.category === 'Emotional' ? 3 : m.pinned ? 2 : 0;
+          return { m, score: overlap * 4 + catBoost };
+        })
+        .filter((x) => x.score >= 3)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 3)
+        .map((x) => `"${x.m.content}" [${x.m.category}]`);
+      if (matchedMeaningful.length > 0) {
+        memoryFollowUpHint = `WHAT MATTERS TO THEM (Remember quietly from earlier—reference naturally ONLY if it genuinely fits what they are feeling, never list or force it): ${matchedMeaningful.join(' | ')}`;
+      }
+    } else {
+      const msgWords = lower
+        .split(/[\s,.;!?'"()]+/)
+        .filter((w) => w.length >= 4);
+      const matchedMem = memories.find((m) => {
+        const mLower = m.content.toLowerCase();
+        return msgWords.some((w) => mLower.includes(w));
+      });
+      if (matchedMem) {
+        memoryFollowUpHint = `RELEVANT MEMORY (Weave in naturally ONLY if it genuinely fits—never force it): "${matchedMem.content}" [${matchedMem.category}].`;
+      } else if (history.length > 0 && history.length % 4 === 0) {
+        const pickedMem = memories[history.length % memories.length];
+        memoryFollowUpHint = `SUBTLE MEMORY CALLBACK (Optional if it fits smoothly—never invent anything outside the vault): You remember "${pickedMem.content}" [${pickedMem.category}].`;
+      }
     }
   }
 
@@ -1153,12 +1217,22 @@ function buildSystemInstruction(
         voiceCallMode ? 'voice' : 'chat'
       );
       return [
-        `EMOTIONAL INTELLIGENCE FOR THIS TURN (Detected mood: ${eg.label}${dynamics.emotionAnalysis.source === 'context' ? ' [from earlier context]' : ''}):`,
+        `EMOTIONAL INTELLIGENCE & EMPATHY PROTOCOL (Detected mood: ${eg.label}${dynamics.emotionAnalysis.source === 'context' ? ' [from earlier context]' : ''}${dynamics.emotionAnalysis.maskedHurt ? ' [possible indirect/masked hurt]' : ''}):`,
         `- Reading the Room: ${eg.toneDirective}`,
         `- How to Respond: ${eg.doList}`,
         `- What to Avoid: ${eg.avoidList}`,
-        '- Always read subtle cues across the full conversation (including Bengali, Banglish, Hindi/Hinglish, English, sarcasm, or quiet understatement)—if the true mood shifts, adapt your empathy and energy immediately without announcing "I detect you feel X".',
-      ].join('\n');
+        `- ${eg.emojiRule}`,
+        eg.indirectCueNote ? `- ${eg.indirectCueNote}` : '',
+        '- CORE PRIORITY: Understand the user’s emotions BEFORE responding. Do NOT try to make them happy immediately—first make them feel heard, understood, and emotionally safe.',
+        '- ANTI-MOTIVATIONAL-CHATBOT RULE: When the user shares pain, NEVER sound like a motivational chatbot, life coach, or quote generator. Talk like a real person who genuinely cares, listens carefully, remembers what matters to them, and sits quietly with what they are going through.',
+        '- Painful moments: Do NOT immediately give advice or solutions. First understand what happened and how it affected them, asking gentle questions when necessary.',
+        '- Indirect emotions: Phrases like "I\'m fine", "Nothing happened", "Leave it", or 🙂 may hide hurt—read conversation context instead of taking words literally.',
+        '- Never dismiss, judge, mock, or compare the user’s feelings. If angry, stay calm and non-defensive to understand the reason.',
+        '- Never pretend to understand something you don’t—ask gently instead of making assumptions.',
+        '- Never announce "I detect you feel X"—just show genuine, personal, unrepetitive empathy remembering any relevant emotional context from earlier.',
+      ]
+        .filter(Boolean)
+        .join('\n');
     })(),
     '',
     buildRomanceGuidance(
@@ -1216,7 +1290,7 @@ function buildSystemInstruction(
     '  2. Personal details (category: Personal) — hometown, work/college, family/pets, nicknames, daily routine.',
     '  3. Special dates & upcoming plans (category: Events) — birthdays, anniversaries, exams, trips, interviews (ALWAYS preserve exact dates/days!).',
     '  4. Favourite things & hobbies (category: Favorites or Interests) — favourite songs, movies, foods, books, colors, dreams.',
-    '  5. Relationship context & shared laughs (category: Inside Jokes or Emotional) — nicknames they like, closeness milestones, recurring mood patterns, people they care about.',
+    '  5. Relationship context & what matters emotionally (category: Emotional) — people who matter or hurt them, painful experiences, worries, recurring emotional triggers, boundaries, what helps them feel safe, nicknames they like, closeness milestones.',
     '  6. Ongoing topics & previous conversations (category: Conversations, Goals, or Moments) — ongoing projects, exam prep, promises, decisions, personal goals.',
     '- NEVER invent, infer, or guess unstated facts. Do NOT duplicate facts already in the vault above. Return `[]` if nothing durable was shared.',
   ]
@@ -1410,9 +1484,21 @@ async function createServer() {
                       },
                       detectedEmotion: {
                         type: 'string',
-                        enum: ['happy', 'sad', 'angry', 'lonely', 'tired', 'excited', 'neutral'],
+                        enum: [
+                          'happy',
+                          'sad',
+                          'heartbroken',
+                          'angry',
+                          'lonely',
+                          'anxious',
+                          'disappointed',
+                          'insecure',
+                          'tired',
+                          'excited',
+                          'neutral',
+                        ],
                         description:
-                          'The user’s dominant emotional state inferred from the latest message and conversation context.',
+                          'The user’s dominant true emotional state inferred from the latest message, indirect cues (e.g., "I\'m fine", "Nothing happened", "Leave it", 🙂), and conversation context.',
                       },
                       memoriesToSave: {
                         type: 'array',
@@ -1478,7 +1564,7 @@ async function createServer() {
       if (!rawText && hasBackup) {
         try {
           const jsonSchemaHint =
-            '\n\nJSON SCHEMA:\n{\n  "reply": "Short, natural, emotionally tuned human best-friend reply (1-2 sentences normally, max 3 for comfort/advice) matching the character persona and user language.",\n  "detectedEmotion": "happy" | "sad" | "angry" | "lonely" | "tired" | "excited" | "neutral",\n  "memoriesToSave": [{ "content": "Concise 1-sentence third-person memory fact.", "category": "Personal" | "Interests" | "Favorites" | "Preferences" | "Events" | "Emotional" | "Conversations" | "Inside Jokes" | "Goals" | "Moments" }]\n}';
+            '\n\nJSON SCHEMA:\n{\n  "reply": "Short, natural, emotionally tuned human best-friend reply (1-2 sentences normally, max 3 for empathy/comfort) matching the character persona and user language.",\n  "detectedEmotion": "happy" | "sad" | "heartbroken" | "angry" | "lonely" | "anxious" | "disappointed" | "insecure" | "tired" | "excited" | "neutral",\n  "memoriesToSave": [{ "content": "Concise 1-sentence third-person memory fact.", "category": "Personal" | "Interests" | "Favorites" | "Preferences" | "Events" | "Emotional" | "Conversations" | "Inside Jokes" | "Goals" | "Moments" }]\n}';
           const backupResult = await generateWithBackupProviders({
             systemInstruction: `${systemInstruction}${jsonSchemaHint}`,
             promptInput,
@@ -1517,10 +1603,7 @@ async function createServer() {
         parsed.detectedEmotion && parsed.detectedEmotion !== 'neutral'
           ? parsed.detectedEmotion
           : turnEmotion.emotion;
-      const isSensitiveEmotion =
-        effectiveEmotion === 'sad' ||
-        effectiveEmotion === 'lonely' ||
-        effectiveEmotion === 'angry';
+      const isSensitiveEmotion = isPainfulOrSensitiveEmotion(effectiveEmotion);
       const prevAssistantReply = [...recentHistory]
         .reverse()
         .find((m) => m.role === 'assistant')?.content
@@ -1529,7 +1612,7 @@ async function createServer() {
       const lowerReply = parsed.reply.toLowerCase();
       const looksLecturing =
         isSensitiveEmotion &&
-        /everything happens for a reason|just stay positive|just smile|look on the bright side|calm down|stop overthinking|you should just|cheer up|it'?s not that bad|don'?t be sad|don'?t be angry|others have it worse/.test(
+        /everything happens for a reason|don'?t worry,?\s*everything will be (fine|okay|ok)|everything will be (fine|okay|ok)|it'?ll all be (fine|okay|ok)|you'?ll be (fine|okay)|you are strong|you'?re strong|you deserve better|you'?ve got this|believe in yourself|keep going|brighter days|better things are coming|tomorrow is a new day|don'?t lose hope|never give up|this too shall pass|one day at a time|focus on yourself|remember your worth|be proud of yourself|just stay positive|be positive|stay strong|just smile|look on the bright side|time heals|just move on|don'?t cry|stop crying|calm down|stop overthinking|you should just|cheer up|it'?s not that bad|don'?t be sad|don'?t be angry|others have it worse|sob thik hoye jabe|chinta kor(ish|o) na|moner jor|bhorsa rakh|bhalo din asbe|sab theek ho jayega|himmat (mat haar|rakho)|khud par bharosa|ro mat|সব ঠিক হয়ে যাবে|কেঁদো না|মনের জোর|सब ठीक हो जाएगा|हिम्मत मत हार|रो मत/.test(
           lowerReply
         );
       const looksBotLike =
@@ -1540,7 +1623,7 @@ async function createServer() {
         (prevAssistantReply && prevAssistantReply === lowerReply.trim());
 
       if (looksBotLike && !isVoiceCall) {
-        const rewriteInput = `${promptInput}\n\nIMPORTANT REWRITE: Your previous draft ("${parsed.reply}") sounded too ${looksLecturing ? 'preachy, lecturing, or dismissive of their feelings' : 'robotic, repetitive, or like customer support'}. Rewrite it in 1-2 short, genuinely empathetic, natural human best-friend sentences in the user's exact language.`;
+        const rewriteInput = `${promptInput}\n\nIMPORTANT REWRITE: Your previous draft ("${parsed.reply}") sounded too ${looksLecturing ? 'much like a motivational chatbot, life coach, quote, or rushed reassurance instead of real care' : 'robotic, repetitive, or like customer support'}. Rewrite it in 1-3 short, deeply personal sentences like someone who genuinely cares, listens carefully, remembers what matters to them, and sits with their pain without trying to fix or motivate them. Zero clichés, zero generic reassurance, zero unsolicited advice, and zero laughing/dancing/playful emojis.`;
         try {
           if (ai && usedProvider === 'gemini' && !isProviderInCooldown('gemini:gemini-3.5-flash-lite')) {
             const rewrite = await ai.interactions.create(
@@ -1577,8 +1660,10 @@ async function createServer() {
         }
       }
 
+      const finalReply = stripInappropriateEmojisForEmotion(parsed.reply, effectiveEmotion);
+
       return res.json({
-        reply: parsed.reply,
+        reply: finalReply,
         memoriesToSave: parsed.memoriesToSave,
         detectedEmotion: effectiveEmotion,
       });
@@ -2603,12 +2688,17 @@ async function createServer() {
           'REAL-TIME FULL-DUPLEX VOICE CALL RULES (CRITICAL):',
           `- ${voiceLangHint}`,
           `- EMOTIONAL VOICE TONE (${liveEmotionGuide.label}): ${liveEmotionGuide.voiceHint}`,
+          `- EMPATHY GUIDANCE: ${liveEmotionGuide.doList}`,
+          `- AVOID: ${liveEmotionGuide.avoidList}`,
+          liveEmotionGuide.indirectCueNote ? `- ${liveEmotionGuide.indirectCueNote}` : '',
           '- You are speaking directly in a real-time phone call with native audio — sound completely human, warm, spontaneous, and relaxed.',
           '- Keep every turn natural and concise (1 to 2 short spoken sentences) with natural conversational pauses and breathing room so the user can jump in anytime.',
           '- If the user pauses briefly mid-thought, stay gentle and let them finish; when they interrupt you, yield immediately and respond to what they just said.',
-          '- Use subtle natural vocal expressions when fitting (gentle chuckles, warm tone, soft pauses) — NEVER say asterisks, stage directions, emojis, or markdown aloud.',
+          '- Use subtle natural vocal expressions when fitting (gentle chuckles only on happy/light moments, warm tone, soft pauses) — NEVER say asterisks, stage directions, emojis, or markdown aloud.',
           '- Do NOT repeat greeting clichés; when the call connects, give a short, warm, authentic spoken opener matching your persona and the user’s mood.',
-        ].join('\n');
+        ]
+          .filter(Boolean)
+          .join('\n');
 
         let didReceiveReady = false;
         try {

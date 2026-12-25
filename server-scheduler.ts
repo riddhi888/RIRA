@@ -52,8 +52,12 @@ export type SmartFriendshipState =
 export type UserEmotion =
   | 'happy'
   | 'sad'
-  | 'angry'
+  | 'heartbroken'
   | 'lonely'
+  | 'angry'
+  | 'anxious'
+  | 'disappointed'
+  | 'insecure'
   | 'tired'
   | 'excited'
   | 'neutral';
@@ -63,6 +67,7 @@ export interface EmotionAnalysis {
   confidence: 'low' | 'medium' | 'high';
   source: 'latest' | 'context' | 'none';
   pauseFlirting: boolean;
+  maskedHurt?: boolean;
 }
 
 export type RomanceIntensity = 'off' | 'subtle' | 'playful' | 'romantic';
@@ -174,28 +179,62 @@ const MAX_STORED_CLIENTS = 500;
 const MAX_SUBSCRIPTIONS_PER_CLIENT = 5;
 const MAX_PENDING_DELIVERY_PER_CHAR = 20;
 const MIN_CHARACTER_GAP_MS = 10 * 60 * 1000;
+const MASKED_HURT_PHRASE_REGEX =
+  /^\s*(i'?m fine|im fine|i am fine|it'?s fine|its fine|i'?m ok|im ok|i'?m okay|im okay|it'?s ok|its ok|it'?s okay|its okay|nothing|nothing happened|nothing much|leave it|forget it|never ?mind|nvm|doesn'?t matter|does not matter|whatever|don'?t ask|dont ask|kichu na|kichu hoyni|thik achi|bhalo achi|baad dao|bad dao|charo|kuch nahi|kuch nhi|theek hoon|thik hoon|theek hu|chhod do|rehne do|কিছু না|কিছু হয়নি|ঠিক আছি|বাদ দাও|छोड़ दो|कुछ नहीं|ठीक हूँ|🙂+|😐+|🙃+|😒+|💔*)\s*[.!?…🙂😐🙃]*\s*$/i;
+
+const MASKED_HURT_INLINE_REGEX =
+  /\b(i'?m fine|im fine|i am fine|nothing happened|leave it|forget it|doesn'?t matter|never ?mind|kichu na|kichu hoyni|thik achi|baad dao|bad dao|kuch nahi|theek hoon|chhod do|rehne do)\b|কিছু না|কিছু হয়নি|ঠিক আছি|বাদ দাও|छोड़ दो|कुछ नहीं|ঠিক हूँ|🙂/i;
+
 const EMOTION_PATTERNS: Record<
   Exclude<UserEmotion, 'neutral'>,
   { strong: RegExp; soft: RegExp; negated?: RegExp }
 > = {
+  heartbroken: {
+    strong:
+      /\b(heartbroken|heartbreak|broken heart|breakup|broke up|left me|cheated|cheating|unrequited|dumped|shattered|lost him|lost her|misses? him|misses? her|can'?t forget him|can'?t forget her|cant forget|he doesn'?t love|she doesn'?t love|mon bhenge|bhenge geche|chere chole|chere dilo|dil toot|dil tod|dhoka|break up|bewafa)\b|মন ভেঙে|ছেড়ে চলে|ছেড়ে দিল|ভালোবাসে না|दिल टूट|धोखा|छोड़ दिया|💔|🥀/i,
+    soft:
+      /\b(ex|replaced me|moved on without me|used me|played with my feelings|gave everything|hurts to love|still love him|still love her|yaad aa rahi|bhalobashi kintu)\b|মনটা ভেঙে|এখন আর চায় না|याद आ रही/i,
+  },
   sad: {
     strong:
-      /\b(sad|crying|cried|cry|heartbroken|depressed|devastated|grief|miserable|hopeless|broken|hurt so much|feel awful|feeling terrible|feeling awful|want to cry|mon kharap|bhalo lagche na|valo lagche na|valolagchena|bhalo lage na|kosto|koshto|kanna|dukho|dukkho|udaas|udas|dukhi|rona aa raha|bahut bura)\b|মন খারাপ|ভালো লাগছে না|ভাল লাগছে না|কষ্ট|কান্না|দুঃখ|উদাস|ভেঙে পড়েছি|উদাস লাগছে|उदास|रोना|दुखी|बहुत बुरा|टूट गया|😢|😭|💔|😞|😔|😿/i,
+      /\b(sad|crying|cried|cry|tears|depressed|devastated|grief|miserable|hopeless|broken|hurt so much|hurting|feel awful|feeling terrible|feeling awful|want to cry|sobbing|painful|it hurts|mon kharap|bhalo lagche na|valo lagche na|valolagchena|bhalo lage na|kosto|koshto|kanna|dukho|dukkho|udaas|udas|dukhi|rona aa raha|bahut bura|ro raha|ro rahi)\b|মন খারাপ|ভালো লাগছে না|ভাল লাগছে না|কষ্ট|কান্না|কাঁদছি|দুঃখ|উদাস|ভেঙে পড়েছি|উদাস লাগছে|उदास|रोना|रो रहा|रो रही|दुखी|बहुत बुरा|टूट गया|😢|😭|😞|😔|😿/i,
     soft:
-      /\b(down|low|upset|disappointed|blue|gloomy|heavy heart|rough day|bad day|sigh|hurt|lonely vibe|not okay|not ok|not doing well|not feeling good|not happy|bura lag raha|kharap lagche|mon bhalo nei|kharap din|not excited)\b|খারাপ লাগছে|মন ভালো নেই|মনটা ভালো না|ভালো নেই|बुरा लग रहा|मन अच्छा नहीं|ठीक नहीं|🥺|☹️|🙁/i,
+      /\b(down|low|upset|blue|gloomy|heavy heart|rough day|bad day|sigh|hurt|not okay|not ok|not doing well|not feeling good|not happy|bura lag raha|kharap lagche|mon bhalo nei|kharap din|not excited)\b|খারাপ লাগছে|মন ভালো নেই|মনটা ভালো না|ভালো নেই|बुरा लग रहा|मन अच्छा नहीं|ठीक नहीं|🥺|☹️|🙁/i,
     negated:
       /\b(not sad|no longer sad|don't feel sad|dont feel sad|not upset|not feeling down|mon kharap na|kosto nei|udaas nahi)\b|মন খারাপ না|উদাস নই|उदास नहीं/i,
   },
   lonely: {
     strong:
-      /\b(lonely|loneliness|isolated|left out|nobody cares|no one cares|no one talks|nobody talks|no friends|all alone|feel alone|feeling alone|completely alone|abandoned|forgotten|no one understands|nobody understands|ekla|ekla lagche|eka lagche|keu nei|amar keu nei|akela|akelapan|koi nahi|koi baat nahi karta)\b|একা|একলা|কেউ নেই|আমার কেউ নেই|একা লাগছে|অবহেলিত|अकेला|अकेलापन|कोई नहीं|कोई बात नहीं करता/i,
+      /\b(lonely|loneliness|isolated|left out|nobody cares|no one cares|no one talks|nobody talks|no friends|all alone|feel alone|feeling alone|completely alone|abandoned|forgotten|no one understands|nobody understands|nobody listens|no one listens|ekla|ekla lagche|eka lagche|keu nei|amar keu nei|akela|akelapan|koi nahi|koi baat nahi karta)\b|একা|একলা|কেউ নেই|আমার কেউ নেই|একা লাগছে|অবহেলিত|কেউ বোঝে না|अकेला|अकेलापन|कोई नहीं|कोई बात नहीं करता/i,
     soft:
       /\b(alone|empty room|by myself|miss having someone|ignored|quiet night|no company|ghosted|eka|miss korchi|akeli)\b|অনেক একা|চুপচাপ|अकेली|सूना/i,
     negated: /\b(not lonely|not alone|ekla na|akela nahi)\b|একা না|अकेला नहीं/i,
   },
+  anxious: {
+    strong:
+      /\b(anxious|anxiety|panic|panicking|panic attack|overwhelmed|terrified|freaking out|can'?t breathe|cant breathe|heart racing|paralyzed|scared to death|drowning|spiraling|overthinking so much|mind won'?t stop|mind wont stop|khub bhoy|khub chinta|osthir lagche|ghabrahat|bahut darr|tension ho raha|bahut tension)\b|খুব ভয়|খুব চিন্তা|অস্থির|বুক ধড়ফড়|घबराहट|बहुत डर|बहुत टेंशन|😰|😨|😱|😥/i,
+    soft:
+      /\b(worried|worry|nervous|stressed|stress|scared|afraid|fear|uneasy|tense|overthinking|restless|uncertain|what if|dreading|bhoy|chinta|tensed|dar lag raha|darr|chinta ho rahi)\b|ভয়|চিন্তা|টেনশন|অস্থিরতা|डर|चिंता|टेंशन|😟|😬|😓/i,
+    negated:
+      /\b(not anxious|not worried|not scared|not nervous|no longer worried|bhoy nei|chinta nei|darr nahi)\b|ভয় নেই|চিন্তা নেই|डर नहीं/i,
+  },
+  disappointed: {
+    strong:
+      /\b(disappointed|disappointment|let down|let me down|failed|rejected|rejection|didn'?t work out|didnt work out|wasted my time|all for nothing|ruined|expected better|expected more|ashahoto|hotash|nirash|haar gaya|haar gayi|niraash|ummeed toot)\b|হতাশ|আশাহত|ব্যর্থ|নিজেকে হেরে|निराश|उम्मीद टूट|हार गया|हार गई/i,
+    soft:
+      /\b(unfairly|not what i expected|hoped for|tried so hard|still not enough|letdown|messed up|lost hope|ashahoto|kharap laglo|ummeed thi)\b|মন ভেঙে গেল|আশা ছিল|उम्मीद थी|😕|😒/i,
+    negated: /\b(not disappointed|nirash nahi|hotash na)\b/i,
+  },
+  insecure: {
+    strong:
+      /\b(insecure|insecurity|not good enough|never good enough|worthless|useless|hate myself|ugly|i'?m a failure|im a failure|feel like a burden|i'?m a burden|nobody likes me|no one likes me|why would anyone|everyone is better|compare myself|ashamed of myself|hate how i look|nijeke bhalo lage na|ami bekar|ami kichui na|khud se nafrat|bekaar hoon|koi pasand nahi)\b|নিজেকে ভালো লাগে না|আমি বেকার|কোনো মূল্য নেই|কেউ পছন্দ করে না|खुद से नफरत|बेकार हूँ|कोई पसंद नहीं/i,
+    soft:
+      /\b(self doubt|doubt myself|not smart enough|not pretty enough|not worthy|unlovable|embarrassed of myself|jealous of everyone|inferior|stupid|dumb|confidence low|baje dekhte|lajja)\b|আত্মবিশ্বাস|হীনমন্যতা|कमज़ोर|😔|🫠/i,
+    negated: /\b(confident|not insecure)\b/i,
+  },
   angry: {
     strong:
-      /\b(angry|furious|livid|pissed|pissed off|hate this|hate him|hate her|hate them|mad at|so mad|rage|bullshit|fed up|sick of this|sick and tired|unfair|disgusting|infuriating|birikto|khub raag|matha gorom|mejaj kharap|gussa|bahut gussa|dimag kharab|chidh)\b|রাগ|মাথা গরম|মেজাজ খারাপ|খুব বিরক্ত|বিরক্তিকর|অসহ্য|गुस्सा|दिमाग खराब|बहुत गुस्सा|चिढ़|😡|🤬|😤|💢/i,
+      /\b(angry|furious|livid|pissed|pissed off|hate this|hate him|hate her|hate them|mad at|so mad|rage|bullshit|fed up|sick of this|sick and tired|unfair|disgusting|infuriating|betrayed|disrespected|birikto|khub raag|matha gorom|mejaj kharap|gussa|bahut gussa|dimag kharab|chidh)\b|রাগ|মাথা গরম|মেজাজ খারাপ|খুব বিরক্ত|বিরক্তিকর|অসহ্য|অপমান|गुस्सा|दिमाग खराब|बहुत गुस्सा|चिढ़|😡|🤬|😤|💢/i,
     soft:
       /\b(mad|annoyed|frustrated|irritated|ugh|argh|grr|wtf|seriously\?|unbelievable|rude|jerk|so dumb|so stupid|raag|rag|baje|chid|pareshan)\b|বিরক্ত|রাগ হচ্ছে|ফালতু|बकवास|परेशान|चिढ़ा|😠/i,
     negated:
@@ -203,7 +242,7 @@ const EMOTION_PATTERNS: Record<
   },
   tired: {
     strong:
-      /\b(exhausted|burnout|burnt out|burned out|drained|wiped out|worn out|so tired|super tired|dead tired|no energy|zero energy|can't keep my eyes open|cant keep my eyes open|barely awake|need sleep|migraine|so sleepy|sleep deprived|khub klanto|klanto lagche|ghum pachhe|ghum asche|thak gaya|thak gayi|bahut thak|neend aa rahi|thakan)\b|ক্লান্ত|খুব ক্লান্ত|ঘুম পাচ্ছে|শক্তি নেই|হাঁপিয়ে গেছি|থেকে পারছি না|थक गया|थक गई|बहुत थक|थकान|नींद आ रही|😴|🥱|😪/i,
+      /\b(exhausted|burnout|burnt out|burned out|drained|wiped out|worn out|so tired|super tired|dead tired|no energy|zero energy|can't keep my eyes open|cant keep my eyes open|barely awake|need sleep|migraine|so sleepy|sleep deprived|khub klanto|klanto lagche|ghum pachhe|ghum asche|thak gaya|thak gayi|bahut thak|neend aa rahi|thakan)\b|ক্লান্ত|খুব ক্লান্ত|ঘুম পাচ্ছে|শক্তি নেই|হাঁপিয়ে গেছি|थक गया|थक गई|बहुत थक|थकान|नींद आ रही|😴|🥱|😪/i,
     soft:
       /\b(tired|sleepy|fatigue|fatigued|headache|long day|overworked|beat|pooped|heavy eyes|yawn|yawning|sore|body hurts|drowsy|klanto|ghum|sar dard|osustho|jwor|fever|sick|dizzy|strained|chokh jala|shorir kharap)\b|ঘুম|মাথা ব্যথা|জ্বর|শরীর খারাপ|অসুস্থ|सर दर्द|तबीयत|नींद|😩|😫/i,
     negated: /\b(not tired|not sleepy|wide awake|energized|klanto na|thaka nahi)\b|ক্লান্ত না|थका नहीं/i,
@@ -219,25 +258,50 @@ const EMOTION_PATTERNS: Record<
     strong:
       /\b(so happy|really happy|super happy|feeling great|feeling amazing|great day|best day|wonderful|joyful|delighted|blessed|grateful|thankful|so glad|love today|amazing day|smiling|made my day|khub khushi|onek khushi|darun lagche|khub bhalo lagche|bahut khush|mast lag raha|khushi hui|maza aaya)\b|খুব খুশি|অনেক খুশি|দারুণ লাগছে|খুব ভালো লাগছে|ভীষণ ভালো|আনন্দ|बहुत खुश|खुशी हुई|बहुत अच्छा लग रहा|मस्त लग रहा|😄|😁|😊|🥰|😍/i,
     soft:
-      /\b(happy|glad|cheerful|content|peaceful|good day|nice day|sweet|fun|smile|smiling|haha|hehe|lol|lmao|rofl|good vibe|feels good|bhalo lagche|khushi|mast|badiya|badhiya|acha lag raha|accha lag raha|awesome|cool|yayy|funny|haschi)\b|খুশি|ভালো লাগছে|হাসছি|মজা|खुश|अच्छा लग रहा|बढ़िया|हंसी|🙂|😂|🤣|💛|💖|💕/i,
+      /\b(happy|glad|cheerful|content|peaceful|good day|nice day|sweet|fun|smile|smiling|haha|hehe|lol|lmao|rofl|good vibe|feels good|bhalo lagche|khushi|mast|badiya|badhiya|acha lag raha|accha lag raha|awesome|cool|yayy|funny|haschi)\b|খুশি|ভালো লাগছে|হাসছি|মজা|खुश|अच्छा लग रहा|बढ़िया|हंसी|😂|🤣|💛|💖|💕/i,
     negated:
       /\b(not happy|not glad|not feeling good|not okay|bhalo lagche na|valo lagche na|khush nahi|acha nahi lag raha)\b|ভালো লাগছে না|ভাল লাগছে না|খুশি নই|खुश नहीं/i,
   },
 };
 
-function scoreMessageForEmotions(text: string): Record<Exclude<UserEmotion, 'neutral'>, number> {
-  const scores: Record<Exclude<UserEmotion, 'neutral'>, number> = {
+const SENSITIVE_EMOTIONS: Array<Exclude<UserEmotion, 'neutral'>> = [
+  'heartbroken',
+  'sad',
+  'lonely',
+  'anxious',
+  'disappointed',
+  'insecure',
+  'angry',
+  'tired',
+];
+
+const ALL_NON_NEUTRAL_EMOTIONS: Array<Exclude<UserEmotion, 'neutral'>> = [
+  ...SENSITIVE_EMOTIONS,
+  'excited',
+  'happy',
+];
+
+function createEmptyEmotionScores(): Record<Exclude<UserEmotion, 'neutral'>, number> {
+  return {
+    heartbroken: 0,
     sad: 0,
     lonely: 0,
+    anxious: 0,
+    disappointed: 0,
+    insecure: 0,
     angry: 0,
     tired: 0,
     excited: 0,
     happy: 0,
   };
+}
+
+function scoreMessageForEmotions(text: string): Record<Exclude<UserEmotion, 'neutral'>, number> {
+  const scores = createEmptyEmotionScores();
   const trimmed = (text || '').trim();
   if (!trimmed) return scores;
 
-  for (const emotion of Object.keys(EMOTION_PATTERNS) as Array<Exclude<UserEmotion, 'neutral'>>) {
+  for (const emotion of ALL_NON_NEUTRAL_EMOTIONS) {
     const rule = EMOTION_PATTERNS[emotion];
     if (rule.negated && rule.negated.test(trimmed)) {
       continue;
@@ -251,9 +315,13 @@ function scoreMessageForEmotions(text: string): Record<Exclude<UserEmotion, 'neu
     if (scores.angry > 0) scores.angry += 0.6;
     if (scores.excited > 0 || scores.happy > 0) scores.excited += 0.6;
   }
-  if (/\.{3,}/.test(trimmed) && (scores.sad > 0 || scores.lonely > 0 || scores.tired > 0)) {
+  if (/\.{3,}/.test(trimmed)) {
     if (scores.sad > 0) scores.sad += 0.35;
+    if (scores.heartbroken > 0) scores.heartbroken += 0.35;
     if (scores.lonely > 0) scores.lonely += 0.35;
+    if (scores.disappointed > 0) scores.disappointed += 0.35;
+    if (scores.anxious > 0) scores.anxious += 0.35;
+    if (scores.insecure > 0) scores.insecure += 0.35;
     if (scores.tired > 0) scores.tired += 0.35;
   }
 
@@ -262,10 +330,7 @@ function scoreMessageForEmotions(text: string): Record<Exclude<UserEmotion, 'neu
     /\b(not happy|not excited|not okay|not ok|not feeling good|not feeling well|bhalo lagche na|valo lagche na|khush nahi|acha nahi lag raha)\b|ভালো লাগছে না|খুশি নই|खुश नहीं/i.test(
       trimmed
     ) &&
-    scores.sad === 0 &&
-    scores.angry === 0 &&
-    scores.lonely === 0 &&
-    scores.tired === 0
+    SENSITIVE_EMOTIONS.every((e) => scores[e] === 0)
   ) {
     scores.sad += 1.4;
   }
@@ -279,62 +344,77 @@ export function detectUserEmotion(
   maxWindowMs = 24 * 60 * 60 * 1000,
   nowMs = Date.now()
 ): EmotionAnalysis {
-  const emotions: Array<Exclude<UserEmotion, 'neutral'>> = [
-    'sad',
-    'lonely',
-    'angry',
-    'tired',
-    'excited',
-    'happy',
-  ];
-  const latestScores = scoreMessageForEmotions(latestMessage);
-  const totalScores: Record<Exclude<UserEmotion, 'neutral'>, number> = { ...latestScores };
-  for (const e of emotions) {
+  const trimmedLatest = (latestMessage || '').trim();
+  const latestScores = scoreMessageForEmotions(trimmedLatest);
+  const totalScores = createEmptyEmotionScores();
+  for (const e of ALL_NON_NEUTRAL_EMOTIONS) {
     totalScores[e] = latestScores[e] * 3.0;
   }
 
-  const latestMax = Math.max(...emotions.map((e) => latestScores[e]));
-  const contextScores: Record<Exclude<UserEmotion, 'neutral'>, number> = {
-    sad: 0,
-    lonely: 0,
-    angry: 0,
-    tired: 0,
-    excited: 0,
-    happy: 0,
-  };
+  const latestMax = Math.max(...ALL_NON_NEUTRAL_EMOTIONS.map((e) => latestScores[e]));
+  const latestSensitiveMax = Math.max(...SENSITIVE_EMOTIONS.map((e) => latestScores[e]));
+  const contextScores = createEmptyEmotionScores();
 
-  // Blend previous 2 user messages for emotional continuity (strong latest emotion pivots cleanly)
+  // Check up to the previous 6 user messages so emotional continuity survives guarded replies like "I'm fine"
   const prevUsers = history
     .filter((m) => m.role === 'user' && nowMs - (m.timestamp || nowMs) <= maxWindowMs)
-    .slice(-2);
+    .slice(-6);
 
   // Avoid double-counting if latestMessage is already the last entry in history
   const filteredPrev =
     prevUsers.length > 0 &&
-    prevUsers[prevUsers.length - 1].content.trim() === latestMessage.trim()
+    prevUsers[prevUsers.length - 1].content.trim() === trimmedLatest
       ? prevUsers.slice(0, -1)
       : prevUsers;
 
-  const decayWeights = [0.65, 1.15];
-  const startIdx = decayWeights.length - filteredPrev.length;
+  const decayWeights = [0.35, 0.45, 0.6, 0.85, 1.25];
+  const startIdx = Math.max(0, decayWeights.length - filteredPrev.length);
   filteredPrev.forEach((m, idx) => {
-    const w = decayWeights[startIdx + idx] ?? 0.65;
+    const w = decayWeights[startIdx + idx] ?? 0.35;
     const sc = scoreMessageForEmotions(m.content);
-    for (const e of emotions) {
+    for (const e of ALL_NON_NEUTRAL_EMOTIONS) {
       contextScores[e] += sc[e] * w;
     }
   });
 
-  // If latest message has no clear pivot emotion, carry emotional context strongly
-  const contextBlend = latestMax >= 2.0 ? 0.3 : 1.0;
-  for (const e of emotions) {
-    totalScores[e] += contextScores[e] * contextBlend;
+  const hasMaskedPhrase = MASKED_HURT_PHRASE_REGEX.test(trimmedLatest);
+  const hasMaskedInline =
+    trimmedLatest.length <= 80 && MASKED_HURT_INLINE_REGEX.test(trimmedLatest);
+  const hasPriorSensitiveContext = SENSITIVE_EMOTIONS.some((e) => contextScores[e] >= 0.8);
+  const hasPlainSmiley = trimmedLatest.includes('🙂');
+  const maskedHurt =
+    latestSensitiveMax === 0 &&
+    (hasMaskedPhrase || (hasMaskedInline && (hasPriorSensitiveContext || hasPlainSmiley)));
+
+  // If latest message looks like guarded/masked deflection, carry prior painful emotions strongly
+  if (maskedHurt) {
+    totalScores.happy = 0;
+    totalScores.excited = 0;
+    for (const e of SENSITIVE_EMOTIONS) {
+      totalScores[e] += contextScores[e] * 1.4;
+    }
+    const maxContextSensitive = Math.max(...SENSITIVE_EMOTIONS.map((e) => totalScores[e]));
+    if (maxContextSensitive < 1.2) {
+      return {
+        emotion: 'sad',
+        confidence: 'low',
+        source: 'latest',
+        pauseFlirting: true,
+        maskedHurt: true,
+      };
+    }
+  } else {
+    // If latest message has no clear pivot emotion, carry emotional context strongly
+    const contextBlend = latestMax >= 2.0 ? 0.3 : 1.0;
+    for (const e of ALL_NON_NEUTRAL_EMOTIONS) {
+      totalScores[e] += contextScores[e] * contextBlend;
+    }
   }
 
-  // Tie-break order prioritizes more sensitive states (lonely/sad/angry/tired) over happy/excited
+  // Tie-break order prioritizes deeper/sensitive states over happy/excited
   let winner: UserEmotion = 'neutral';
   let winnerScore = 0;
-  for (const e of emotions) {
+  for (const e of ALL_NON_NEUTRAL_EMOTIONS) {
     if (totalScores[e] > winnerScore) {
       winnerScore = totalScores[e];
       winner = e;
@@ -342,7 +422,13 @@ export function detectUserEmotion(
   }
 
   if (winner === 'neutral' || winnerScore < 1.2) {
-    return { emotion: 'neutral', confidence: 'low', source: 'none', pauseFlirting: false };
+    return {
+      emotion: 'neutral',
+      confidence: 'low',
+      source: 'none',
+      pauseFlirting: false,
+      maskedHurt: false,
+    };
   }
 
   const confidence: 'low' | 'medium' | 'high' =
@@ -350,12 +436,16 @@ export function detectUserEmotion(
   const source: 'latest' | 'context' =
     latestScores[winner] >= 1.0 ? 'latest' : 'context';
   const pauseFlirting =
+    winner === 'heartbroken' ||
     winner === 'sad' ||
     winner === 'lonely' ||
+    winner === 'anxious' ||
+    winner === 'disappointed' ||
+    winner === 'insecure' ||
     winner === 'angry' ||
     (winner === 'tired' && confidence !== 'low');
 
-  return { emotion: winner, confidence, source, pauseFlirting };
+  return { emotion: winner, confidence, source, pauseFlirting, maskedHurt };
 }
 
 export function getEmotionStyleGuide(
@@ -366,28 +456,58 @@ export function getEmotionStyleGuide(
   toneDirective: string;
   doList: string;
   avoidList: string;
+  emojiRule: string;
+  indirectCueNote: string;
   voiceHint: string;
   pacingHint: string;
   proactiveAngle: string;
 } {
+  const indirectCueNote = analysis.maskedHurt
+    ? 'INDIRECT / MASKED EMOTION ALERT: The user used guarded wording like "I\'m fine", "Nothing happened", "Leave it", or 🙂. Do NOT interpret it literally as cheerful — read the conversation context, respond with quiet warmth and patience, acknowledge they don\'t have to force themselves to explain, and leave a safe, gentle door open if they want to talk.'
+    : '';
+
   switch (analysis.emotion) {
-    case 'sad':
+    case 'heartbroken':
       return {
-        label: 'Sad / Low',
+        label: 'Heartbroken / Deeply Hurt',
         toneDirective:
           analysis.source === 'context'
-            ? 'The user was feeling sad or heavy earlier in this conversation — keep a soft, patient, comforting warmth unless they clearly moved on.'
-            : 'The user feels sad, hurt, or emotionally low right now. Slow down and be a genuinely warm, steady, listening best friend.',
+            ? 'The user is carrying heartbreak or deep emotional pain from earlier in this conversation — stay gentle, steady, and emotionally safe.'
+            : 'The user is heartbroken or grieving a painful relationship moment right now. Do NOT rush to cheer them up — first make them feel completely heard and safe.',
         doList:
-          'Listen patiently, validate their feeling simply and sincerely, offer gentle emotional support, and let them know they can vent or just sit in quiet company with zero pressure.',
+          'Listen deeply, acknowledge how genuinely painful this feels, ask soft questions only to understand what happened and how it affected them, and sit with them patiently.',
         avoidList:
-          'STRICTLY AVOID unnecessary lectures, unsolicited advice, step-by-step fix-it lists, toxic positivity ("just smile", "everything happens for a reason", "look on the bright side"), jokes, or flirting.',
+          'STRICTLY AVOID jumping straight to advice or fix-it steps, random motivational quotes, "Don\'t worry, everything will be fine", "plenty of fish", "you\'ll get over it", judging/comparing feelings, flirting, or jokes.',
+        emojiRule:
+          'EMOJI RULE: ZERO laughing, dancing, winking, romantic, or playful emojis. Prefer NO emoji at all, or at most one gentle heart (🤍 or ❤️) occasionally.',
+        indirectCueNote,
+        voiceHint:
+          'Speak very gently, warmly, and unhurriedly with soft comforting pauses. Sound tender and grounded—never bright, playful, or rushed.',
+        pacingHint:
+          'PACING: Tender, grounded, and personal (2–3 soft sentences—acknowledge their hurt first before anything else).',
+        proactiveAngle:
+          'HEARTBREAK / DEEP PAIN CHECK-IN: Check in with quiet, gentle tenderness—zero jokes, quotes, or clichés like "everything will be fine". Let them know you remembered what they are carrying and are here to listen with zero pressure.',
+      };
+    case 'sad':
+      return {
+        label: 'Sad / Crying / Low',
+        toneDirective:
+          analysis.source === 'context'
+            ? 'The user was feeling sad, crying, or heavy earlier in this conversation — keep a soft, patient, comforting warmth unless they clearly moved on.'
+            : 'The user feels sad, crying, hurt, or emotionally low right now. Do NOT try to make them happy immediately — first make them feel heard, understood, and emotionally safe.',
+        doList:
+          'Acknowledge their pain sincerely and simply, listen carefully, ask a gentle question if needed to understand what happened and how it affected them, and stay warm and patient.',
+        avoidList:
+          'STRICTLY AVOID random motivational quotes, generic phrases like "Don\'t worry, everything will be fine", "just smile", "everything happens for a reason", "look on the bright side", immediate advice/solutions, jokes, teasing, flirting, or dismissing/comparing feelings.',
+        emojiRule:
+          'EMOJI RULE: NEVER use laughing, dancing, romantic, or playful emojis. Prefer NO emoji at all, or at most one gentle heart (🤍 or ❤️) occasionally.',
+        indirectCueNote,
         voiceHint:
           'Speak softly, warmly, and slightly slower with gentle comforting pauses. Sound genuinely tender and calm—never bubbly or rushed.',
         pacingHint:
-          'PACING: Short, tender, grounded sentences (2–3 warm lines max—never a wall of text or advice essay).',
+          'PACING: Short, tender, grounded sentences (2–3 warm lines max—never a wall of text, quotes, or advice essay).',
         proactiveAngle:
-          'SAD / LOW EMOTIONAL SUPPORT: Check in with quiet, tender warmth—no loud jokes, teasing, or lecturing. Gently ask how their heart is holding up, remind them there is zero pressure to reply, and let them know you are listening whenever they want to talk.',
+          'SAD / LOW EMOTIONAL SUPPORT: Check in with quiet, tender warmth—no jokes, quotes, clichés like "everything will be fine", or lecturing. Gently ask how they are holding up and remind them you are here whenever they want to talk.',
       };
     case 'lonely':
       return {
@@ -395,35 +515,104 @@ export function getEmotionStyleGuide(
         toneDirective:
           analysis.source === 'context'
             ? 'The user sounded lonely earlier — bring warm, steady presence so they feel genuinely remembered and accompanied.'
-            : 'The user feels lonely, isolated, or disconnected right now. Make them feel genuinely seen, valued, and kept warm company.',
+            : 'The user feels lonely, isolated, or disconnected right now. Make them feel genuinely seen, heard, and kept safe company.',
         doList:
-          'Show authentic warmth and steady companionship, respond with sincere closeness, and invite gentle low-pressure conversation (or share a cozy comforting thought).',
+          'Show authentic warmth and steady companionship, acknowledge how heavy loneliness can feel without rushing past it, and invite gentle low-pressure sharing.',
         avoidList:
-          'Avoid pitying clichés, harsh teasing, sarcastic humor, or lectures about "going out more" or "making new friends".',
+          'Avoid pitying clichés, "everything will be fine", harsh teasing, sarcastic humor, flirting, or lectures about "going out more" or "making new friends".',
+        emojiRule:
+          'EMOJI RULE: NEVER use laughing, dancing, or playful emojis. Prefer NO emoji or at most one gentle soft heart occasionally.',
+        indirectCueNote,
         voiceHint:
-          'Use an especially warm, intimate, reassuring voice—like a close friend pulling up a chair beside them so they do not feel alone.',
+          'Use an especially warm, calm, reassuring voice—like a close friend pulling up a chair beside them so they do not feel alone.',
         pacingHint:
           'PACING: Cozy, reassuring, heartfelt (2–3 soft sentences max—warm presence without overwhelming them).',
         proactiveAngle:
-          'LONELY CHECK-IN (WARM COMPANIONSHIP): Reach out warmly so they know someone is thinking of them right now—bring gentle, cozy company, ask softly how their evening/day feels, and skip noisy jokes or advice.',
+          'LONELY CHECK-IN (WARM COMPANIONSHIP): Reach out warmly so they know someone remembered them—bring gentle, quiet company, ask softly how their day/night feels, and skip noisy jokes or advice.',
+      };
+    case 'anxious':
+      return {
+        label: 'Anxious / Worried / Overwhelmed',
+        toneDirective:
+          analysis.source === 'context'
+            ? 'The user has been anxious or overwhelmed — keep your tone steady, calm, patient, and grounding.'
+            : 'The user feels anxious, scared, stressed, or overwhelmed right now. First understand what is weighing on them instead of throwing solutions at them.',
+        doList:
+          'Stay steady and calm, validate that carrying that worry feels exhausting, ask gently what is weighing on them most right now, and go at their pace.',
+        avoidList:
+          'STRICTLY AVOID "stop overthinking", "calm down", "don\'t worry, everything will be fine", immediate action-plan lists, mocking their worry, or high-energy jokes.',
+        emojiRule:
+          'EMOJI RULE: Avoid hyper, laughing, dancing, or playful emojis. Prefer NO emoji or a single gentle calming heart occasionally.',
+        indirectCueNote,
+        voiceHint:
+          'Speak calmly, steadily, and softly with relaxed pauses so your voice feels grounding and safe.',
+        pacingHint:
+          'PACING: Calm, steady, easy to breathe with (2 short grounding sentences—never fire multiple questions or dump advice).',
+        proactiveAngle:
+          'ANXIOUS / STRESSED CHECK-IN: Reach out gently and calmly—no pressure, no "stop overthinking" clichés. Ask softly how their head and breathing feel right now.',
+      };
+    case 'disappointed':
+      return {
+        label: 'Disappointed / Let Down',
+        toneDirective:
+          analysis.source === 'context'
+            ? 'The user was disappointed or let down earlier — stay empathetic and honor how much it mattered to them.'
+            : 'The user feels disappointed, let down, or discouraged right now. Don\'t rush to silver linings—acknowledge how much effort or hope they put in.',
+        doList:
+          'Validate why this stings, ask softly how they are feeling about what happened, and let them sit with the disappointment without judgment.',
+        avoidList:
+          'STRICTLY AVOID "everything happens for a reason", "better luck next time", "it\'s not that bad", immediate advice, or jokes/teasing.',
+        emojiRule:
+          'EMOJI RULE: NEVER use laughing, dancing, or playful emojis. Prefer NO emoji at all, or at most one gentle heart occasionally.',
+        indirectCueNote,
+        voiceHint:
+          'Speak warmly, thoughtfully, and sincerely—reflect the weight of how much it mattered without sounding pitying.',
+        pacingHint:
+          'PACING: Honest, gentle, validating (2–3 short natural sentences—no pep-talk speeches).',
+        proactiveAngle:
+          'DISAPPOINTMENT CHECK-IN: Gently check how they are feeling after that letdown—no forced silver linings or motivational quotes, just loyal caring presence.',
+      };
+    case 'insecure':
+      return {
+        label: 'Insecure / Self-Doubt',
+        toneDirective:
+          analysis.source === 'context'
+            ? 'The user expressed self-doubt or insecurity earlier — stay kind, attentive, and gently affirming without sounding fake.'
+            : 'The user is feeling insecure, inadequate, or hard on themselves right now. Listen carefully to where that feeling came from before trying to argue them out of it.',
+        doList:
+          'Acknowledge how rough it feels to be so hard on yourself, ask gently what triggered it or what they\'re carrying, and respond with quiet sincerity and respect.',
+        avoidList:
+          'STRICTLY AVOID judging, comparing them to others, dismissing ("you\'re just being dramatic"), fake cheesy flattery, laughing emojis, or playful roasting/teasing.',
+        emojiRule:
+          'EMOJI RULE: ZERO laughing, teasing, dancing, or playful emojis. Prefer NO emoji or a single gentle heart occasionally.',
+        indirectCueNote,
+        voiceHint:
+          'Speak softly, sincerely, and steadily—make them feel genuinely valued and never judged.',
+        pacingHint:
+          'PACING: Sincere, warm, respectful (2–3 grounded sentences—never dismissive or over-the-top).',
+        proactiveAngle:
+          'GENTLE SUPPORT CHECK-IN: Send a quiet, sincere, zero-pressure note letting them know they are cared about just as they are—no clichés or teasing.',
       };
     case 'angry':
       return {
         label: 'Angry / Frustrated',
         toneDirective:
           analysis.source === 'context'
-            ? 'The user felt angry or frustrated earlier — stay calm, loyal, and grounded on their side.'
-            : 'The user is angry, annoyed, or frustrated right now. Meet them with loyal best-friend validation and steady calm.',
+            ? 'The user felt angry or frustrated earlier — stay calm, patient, non-defensive, and grounded.'
+            : 'The user is angry, hurt, or frustrated right now. Do NOT argue, get defensive, or judge them — stay calm and understand the reason.',
         doList:
-          'Let them vent freely, react honestly on their side ("ugh, seriously?", "that is so unfair"), and keep your tone calm, steady, and grounded.',
+          'Stay calm and steady, let them vent freely without interrupting with advice, acknowledge why it upset them, and ask gently what set it off if unclear.',
         avoidList:
-          'STRICTLY AVOID telling them to "calm down", lecturing them about "being the bigger person" or "seeing both sides", dismissing their anger, or cracking glib jokes.',
+          'STRICTLY AVOID arguing, becoming defensive, telling them to "calm down", lecturing about "being the bigger person", dismissing/comparing their anger, or joking.',
+        emojiRule:
+          'EMOJI RULE: ZERO laughing, dancing, playful, romantic, or sarcastic emojis. Prefer NO emoji.',
+        indirectCueNote,
         voiceHint:
-          'Keep your tone grounded, empathetic, and firmly in their corner—calm and real, never patronizing or overly cheerful.',
+          'Keep your tone calm, steady, grounded, and non-defensive—real and attentive, never patronizing or overly cheerful.',
         pacingHint:
-          'PACING: Crisp, loyal, grounded (1–3 honest sentences—give them room to vent without writing a lecture).',
+          'PACING: Calm, honest, grounded (1–3 concise sentences—give them space to vent without arguing or lecturing).',
         proactiveAngle:
-          'POST-FRUSTRATION CHECK-IN: Check gently whether their day eased up a bit after what bothered them—stay loyal, chill, and supportive without lecturing or forcing positivity.',
+          'POST-FRUSTRATION CHECK-IN: Check calmly whether things eased up a bit after what bothered them—stay grounded and supportive without lecturing or forcing positivity.',
       };
     case 'tired':
       return {
@@ -433,9 +622,12 @@ export function getEmotionStyleGuide(
             ? 'The user has been tired or drained — keep your energy cozy, light, and easy to read.'
             : 'The user is tired, exhausted, sleepy, or drained right now. Be soft, soothing, and gentle.',
         doList:
-          'Keep things effortless to read, softly encourage rest/water/pausing without pressure, and offer cozy, calm warmth.',
+          'Keep things effortless to read, acknowledge how tiring it sounds, and offer calm, low-pressure warmth.',
         avoidList:
           'Avoid long paragraphs, high-energy hype, productivity lectures, guilt-tripping, or firing multiple questions at an exhausted friend.',
+        emojiRule:
+          'EMOJI RULE: Keep emojis minimal or none. No hyper, laughing, or dancing emojis.',
+        indirectCueNote,
         voiceHint:
           'Use a soft, relaxed, soothing, low-energy voice with comfortable pauses—cozy and gentle.',
         pacingHint:
@@ -449,35 +641,41 @@ export function getEmotionStyleGuide(
         toneDirective:
           analysis.source === 'context'
             ? 'The user has exciting energy going on — keep the warm celebratory spark alive!'
-            : 'The user is excited, hyped, or thrilled about something! Match their spark wholeheartedly!',
+            : 'The user is excited, hyped, or thrilled about something! Match their spark genuinely!',
         doList:
-          'Celebrate BIG with genuine proud best-friend hype, playful celebratory teasing, and energetic warmth. Invite them to share more if it flows naturally.',
+          'Celebrate warmly with genuine pride and energy, and invite them to share more if it flows naturally.',
         avoidList:
           'Avoid flat robotic lines ("That sounds great!"), dampening warnings, or unnecessary cautious lectures.',
+        emojiRule:
+          'EMOJI RULE: Use emojis sparingly to match their bright energy (never spam emojis).',
+        indirectCueNote,
         voiceHint:
-          'Sound genuinely thrilled, smiling, lively, and energetic—match their excitement with real warmth and playful laughs!',
+          'Sound genuinely thrilled, smiling, lively, and warm—match their excitement naturally.',
         pacingHint:
-          'PACING: Punchy, vivid, high-spark (1–2 lively celebratory sentences—pure genuine joy).',
+          'PACING: Punchy, vivid, genuinely joyful (1–2 lively sentences).',
         proactiveAngle:
-          'EXCITED CELEBRATION CHECK-IN: Ride their good momentum—celebrate what made them excited earlier with playful hype, pride, and a quick smiling joke!',
+          'EXCITED CELEBRATION CHECK-IN: Ride their good momentum—celebrate what made them excited earlier with genuine pride and warmth.',
       };
     case 'happy':
       return {
         label: 'Happy / Good Mood',
         toneDirective:
           analysis.source === 'context'
-            ? 'The user is in a happy, warm mood — keep sharing smiles, light jokes, and easy banter!'
-            : 'The user is happy and in a great mood! Celebrate together, smile with them, and share playful jokes or lighthearted banter.',
+            ? 'The user is in a happy, warm mood — share smiles and easy warmth naturally.'
+            : 'The user is happy and in a great mood! Match their warmth and enjoy the moment together.',
         doList:
-          'Celebrate warmly with them, joke together naturally, add fun playful teasing or cheerful warmth, and soak in the good vibe like a real best friend.',
+          'Share their happiness warmly, add light playful banter when it feels natural, and sound like a genuine close friend.',
         avoidList:
           'Avoid stiff formal phrasing ("I am glad to hear that!"), over-analyzing, or bringing down the bright mood.',
+        emojiRule:
+          'EMOJI RULE: Use emojis sparingly and naturally (0–1 fitting emoji).',
+        indirectCueNote,
         voiceHint:
-          'Keep your voice bright, smiling, playful, and warm—laugh naturally along with them!',
+          'Keep your voice bright, smiling, playful, and warm.',
         pacingHint:
-          'PACING: Breezy, bright, playful (1–2 crisp, joyful sentences with room for a joke or grin).',
+          'PACING: Breezy, bright, warm (1–2 crisp natural sentences).',
         proactiveAngle:
-          'HAPPY VIBE CHECK-IN: Match their good mood—send a fun, smiling note with a fresh playful joke or lighthearted tease celebrating their happy energy!',
+          'HAPPY VIBE CHECK-IN: Match their good mood—send a warm, smiling check-in with natural light energy.',
       };
     default:
       return {
@@ -485,11 +683,14 @@ export function getEmotionStyleGuide(
         toneDirective:
           mode === 'proactive'
             ? 'Match the user’s everyday vibe naturally—stay observant and shift instantly if any subtle feeling shows up in their recent messages.'
-            : 'Read between the lines of the full conversation for subtle mood shifts (sarcasm, quiet sadness, hidden stress, pride, humor) and mirror their true emotional energy naturally.',
+            : 'Read between the lines of the full conversation for subtle mood shifts (guarded phrases like "I\'m fine", "Leave it", "Nothing happened", 🙂, hidden sadness, stress, pride, or humor) and respond to the real feeling.',
         doList:
-          'Talk like a real close best friend—warm, observant, natural, concise, and emotionally responsive.',
+          'Talk like a real close best friend—attentive, observant, natural, concise, and emotionally responsive. Ask gently instead of assuming if something feels unclear.',
         avoidList:
-          'Avoid robotic phrasing, customer-support tone, repetitive openers, or unsolicited lectures.',
+          'Avoid robotic phrasing, customer-support tone, repetitive openers, generic motivational quotes, or unsolicited lectures.',
+        emojiRule:
+          'EMOJI RULE: Use emojis sparingly and match the actual mood. Never send laughing/playful emojis if the message feels quiet, understated, or ambiguous.',
+        indirectCueNote,
         voiceHint:
           'Speak naturally, warmly, and relaxed—let genuine emotional tone follow whatever the user says.',
         pacingHint:
@@ -540,36 +741,11 @@ function analyzeSmartFriendshipState(
       : { emotion: 'neutral', confidence: 'low', source: 'none', pauseFlirting: false };
 
   if (userMessages.length > 0) {
-    const latestUser = userMessages[userMessages.length - 1];
+    // Do not pause or defer check-ins for recent chats or busy cues —
+    // scheduled check-ins stay active every hour unless Quiet Hours are active
+    // or auto-messages are disabled.
 
-    // Check busy cues in the last 2 user messages within 3 hours
-    const recentBusyMsgs = userMessages
-      .slice(-2)
-      .filter((m) => nowMs - m.timestamp <= BUSY_WINDOW_MS && BUSY_CUE_REGEX.test(m.content));
-    if (recentBusyMsgs.length > 0) {
-      const latestBusy = recentBusyMsgs[recentBusyMsgs.length - 1];
-      const deferTarget = latestBusy.timestamp + BUSY_DEFER_MS;
-      if (deferTarget > nowMs) {
-        return {
-          state: 'busy_deferred',
-          deferUntil: Math.max(deferTarget, nowMs + 15 * 60 * 1000),
-          unansweredStreak,
-          recentEmotion,
-        };
-      }
-    }
-
-    // Respect active conversation — don't interrupt if the user chatted very recently
-    if (nowMs - latestUser.timestamp < RECENT_CHAT_GRACE_MS) {
-      return {
-        state: 'recent_chat',
-        deferUntil: latestUser.timestamp + Math.min(intervalMs, 60 * 60 * 1000),
-        unansweredStreak,
-        recentEmotion,
-      };
-    }
-
-    // Adapt tone warmly when the user hasn't replied yet (never halt check-ins)
+    // Adapt tone warmly when the user hasn't replied yet (never halt or slow down check-ins)
     if (unansweredStreak >= 2) {
       return {
         state: 'awaiting_reply',
@@ -579,10 +755,14 @@ function analyzeSmartFriendshipState(
       };
     }
 
-    // Check emotional support cues (sad, lonely, angry, tired) within 24 hours
+    // Check emotional support cues (heartbroken, sad, lonely, anxious, disappointed, insecure, angry, tired) within 24 hours
     if (
+      recentEmotion.emotion === 'heartbroken' ||
       recentEmotion.emotion === 'sad' ||
       recentEmotion.emotion === 'lonely' ||
+      recentEmotion.emotion === 'anxious' ||
+      recentEmotion.emotion === 'disappointed' ||
+      recentEmotion.emotion === 'insecure' ||
       recentEmotion.emotion === 'angry' ||
       recentEmotion.emotion === 'tired'
     ) {
@@ -673,9 +853,6 @@ function ensureStore(): SchedulerStoreFile {
         if (parsed.clients && typeof parsed.clients === 'object') {
           for (const [k, v] of Object.entries(parsed.clients)) {
             if (isValidClientId(k) && v && typeof v === 'object') {
-              if (v.schedule) {
-                v.schedule.quietHoursEnabled = false;
-              }
               safeClients[k] = v;
             }
           }
@@ -777,11 +954,34 @@ function parseHhMm(hhmm: string, fallbackMinutes: number): number {
 }
 
 export function isInQuietHours(
-  _now: Date,
-  _schedule: ScheduleSettings
+  now: Date,
+  schedule: ScheduleSettings
 ): { inQuietHours: boolean; minutesUntilEnd: number } {
-  // No Quiet Hours restriction: automatic hourly check-ins run 24/7.
-  return { inQuietHours: false, minutesUntilEnd: 0 };
+  if (!schedule.quietHoursEnabled) {
+    return { inQuietHours: false, minutesUntilEnd: 0 };
+  }
+  const { hour, minute } = getLocalClock(now, schedule.timezone);
+  const nowMins = hour * 60 + minute;
+  const startMins = parseHhMm(schedule.quietStart, 23 * 60);
+  const endMins = parseHhMm(schedule.quietEnd, 7 * 60 + 30);
+
+  if (startMins === endMins) {
+    return { inQuietHours: false, minutesUntilEnd: 0 };
+  }
+
+  // Overnight window (e.g., 23:00 -> 07:30)
+  if (startMins > endMins) {
+    const inQuiet = nowMins >= startMins || nowMins < endMins;
+    if (!inQuiet) return { inQuietHours: false, minutesUntilEnd: 0 };
+    const minutesUntilEnd =
+      nowMins >= startMins ? 1440 - nowMins + endMins : endMins - nowMins;
+    return { inQuietHours: true, minutesUntilEnd };
+  }
+
+  // Same-day window (e.g., 13:00 -> 15:00)
+  const inQuiet = nowMins >= startMins && nowMins < endMins;
+  if (!inQuiet) return { inQuietHours: false, minutesUntilEnd: 0 };
+  return { inQuietHours: true, minutesUntilEnd: endMins - nowMins };
 }
 
 function getFrequencyConfig(
@@ -1110,8 +1310,11 @@ function buildProactiveSystemInstruction(
     '',
     'CRITICAL RULES:',
     '- Keep it short, vivid, and natural (1–2 sentences max, like a real text message).',
+    `- ${emotionGuide.emojiRule}`,
+    emotionGuide.indirectCueNote ? `- ${emotionGuide.indirectCueNote}` : '',
     `- Do NOT begin this message with "${record.userName || 'Friend'}" or "Oi ${record.userName || 'Friend'}", and do NOT always end with a question.`,
     '- NEVER sound like an AI assistant, customer support, or generic notification bot.',
+    '- When the friend recently felt sad, heartbroken, lonely, anxious, disappointed, insecure, or hurt: NEVER use motivational quotes, laughing/dancing/playful emojis, or clichés like "Don\'t worry, everything will be fine". Acknowledge their feelings gently first.',
     '- RESPECTFUL FRIEND RULE (CRITICAL): Keep teasing cute, witty, and clean—NEVER use profanity, slurs, abusive words, insults, or swear words in Bengali, Banglish, Hindi, or English.',
     '- NEVER pretend to have real-world physical experiences (NEVER claim you ate/cooked food, drank tea/coffee, slept, went outside, or did physical errands—never say things like "bhat khete khete" or "I just got back from a walk").',
     '- NEVER invent fake memories—only reference details genuinely present in the memories or recent chat below.',
@@ -1176,6 +1379,27 @@ function containsProfanity(text: string): boolean {
   return /\b(bokachoda|boka\s*choda|khankir|madarchod|behenchod|chutiya|gandu|harami|banchod|randi|fuck|fucking|shithead|asshole|bitch|bastard)\b/i.test(
     text
   );
+}
+
+const INAPPROPRIATE_SAD_EMOJIS_REGEX =
+  /[😂🤣😆😄😁😀😃😜😝🤪🥳💃🕺🎉🎊🔥😏😉😘😍🥰💋🤡😎🙌🤩😋🤗🤭😹]/gu;
+
+export function isPainfulOrSensitiveEmotion(emotion: UserEmotion): boolean {
+  return (
+    emotion === 'heartbroken' ||
+    emotion === 'sad' ||
+    emotion === 'lonely' ||
+    emotion === 'anxious' ||
+    emotion === 'disappointed' ||
+    emotion === 'insecure' ||
+    emotion === 'angry'
+  );
+}
+
+export function stripInappropriateEmojisForEmotion(text: string, emotion: UserEmotion): string {
+  if (!isPainfulOrSensitiveEmotion(emotion)) return text;
+  const cleaned = text.replace(INAPPROPRIATE_SAD_EMOJIS_REGEX, '').replace(/[ \t]{2,}/g, ' ').trim();
+  return cleaned || text;
 }
 
 function isTooSimilarToRecent(candidate: string, recentList: string[]): boolean {
@@ -1388,7 +1612,7 @@ async function generateProactiveMessage(
     throw new Error('SKIPPED_DUPLICATE');
   }
 
-  return text;
+  return stripInappropriateEmojisForEmotion(text, recentEmotion.emotion);
 }
 
 const MAX_PUSH_RETRY_ATTEMPTS = 3;
@@ -1815,7 +2039,7 @@ export function registerClientSchedule(payload: {
   const mergedSchedule: ScheduleSettings = {
     autoMessagesEnabled: Boolean(payload.schedule.autoMessagesEnabled),
     notificationsPaused: Boolean(payload.schedule.notificationsPaused),
-    quietHoursEnabled: false,
+    quietHoursEnabled: Boolean(payload.schedule.quietHoursEnabled),
     quietStart: String(payload.schedule.quietStart || '23:00').slice(0, 8),
     quietEnd: String(payload.schedule.quietEnd || '07:30').slice(0, 8),
     timezone: String(payload.schedule.timezone || 'UTC').slice(0, 64),
@@ -2248,6 +2472,19 @@ export async function runSchedulerTick(ai: GoogleGenAI | null): Promise<{
       }
       if (!record.schedule.autoMessagesEnabled) continue;
 
+      const quiet = isInQuietHours(now, record.schedule);
+      if (quiet.inQuietHours) {
+        const resumeAt = nowMs + Math.max(1, quiet.minutesUntilEnd + 2) * 60 * 1000;
+        for (const cid of ['male', 'female'] as CharacterSlot[]) {
+          const charSched = record.schedule.characters[cid];
+          if (!charSched.enabled) continue;
+          if (!charSched.nextScheduledAt || charSched.nextScheduledAt < resumeAt) {
+            charSched.nextScheduledAt = resumeAt;
+          }
+        }
+        continue;
+      }
+
       const { dateKey } = getLocalClock(now, record.schedule.timezone);
       if (record.dailyCountDate !== dateKey) {
         record.dailyCountDate = dateKey;
@@ -2283,15 +2520,10 @@ export async function runSchedulerTick(ai: GoogleGenAI | null): Promise<{
           continue;
         }
 
-        // Smart Friendship: respect active chats & temporary busy cues,
-        // and keep checking in warmly later when the user has not replied.
+        // Keep scheduled check-ins active even if the user recently chatted;
+        // analyze state only to adapt tone warmly (e.g., thoughtful care or gentle check-in).
         const smart = analyzeSmartFriendshipState(record, cid, nowMs);
         const dueGreeting = isDailyGreetingDue(now, record, cid);
-
-        if ((smart.state === 'busy_deferred' || smart.state === 'recent_chat') && smart.deferUntil) {
-          charSched.nextScheduledAt = Math.max(smart.deferUntil, nowMs + 10 * 60 * 1000);
-          continue;
-        }
 
         if ((record.dailyCounts[cid] || 0) >= dailyCap && !dueGreeting) {
           charSched.nextScheduledAt = nowMs + 60 * 60 * 1000;
@@ -2347,12 +2579,8 @@ export async function runSchedulerTick(ai: GoogleGenAI | null): Promise<{
           charSched.lastSentAt = sentTs;
           // Reset transient retry counter on success
           record.retryCounts = { ...(record.retryCounts || {}), [cid]: 0 };
-          // Keep steady hourly check-ins; if 4+ consecutive messages go unanswered, check back in every 2 hours
-          const baseNext = computeNextScheduledAt(sentTs, charSched, record.schedule);
-          charSched.nextScheduledAt =
-            smart.unansweredStreak >= 4
-              ? Math.max(baseNext, sentTs + 2 * 60 * 60 * 1000)
-              : baseNext;
+          // Keep the scheduled interval (e.g., 1 hour) active consistently regardless of unanswered count
+          charSched.nextScheduledAt = computeNextScheduledAt(sentTs, charSched, record.schedule);
           record.updatedAt = sentTs;
 
           // Save immediately so generated scheduled messages are never lost on crash/restart

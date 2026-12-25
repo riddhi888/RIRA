@@ -120,7 +120,7 @@ export function loadLocalSchedule(): ScheduleSettings {
       ...fallback,
       ...parsed,
       notificationsPaused: Boolean(parsed.notificationsPaused),
-      quietHoursEnabled: false,
+      quietHoursEnabled: Boolean(parsed.quietHoursEnabled),
       notificationFrequency:
         parsed.notificationFrequency === 'low' ||
         parsed.notificationFrequency === 'balanced' ||

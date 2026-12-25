@@ -1111,21 +1111,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  disabled
-                  className="min-h-[38px] px-3 rounded-xl text-xs font-semibold border border-[#A855F7]/25 bg-[#050505] text-[#4ADE80] cursor-default"
+                  role="switch"
+                  aria-checked={draftSchedule.quietHoursEnabled}
+                  onClick={() =>
+                    void applyScheduleChange(
+                      {
+                        ...draftSchedule,
+                        quietHoursEnabled: !draftSchedule.quietHoursEnabled,
+                      },
+                      !draftSchedule.quietHoursEnabled
+                        ? 'Quiet hours enabled — check-ins pause during this window'
+                        : 'Quiet hours disabled — hourly check-ins run 24/7'
+                    )
+                  }
+                  className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-all border ${
+                    draftSchedule.quietHoursEnabled
+                      ? 'border-[#A855F7] bg-[#18052B] text-[#C084FC] shadow-[0_0_12px_rgba(var(--accent-rgb),0.25)]'
+                      : 'border-[#A855F7]/25 bg-[#050505] text-[#4ADE80] hover:border-[#A855F7]/50'
+                  }`}
                 >
-                  No Restriction
+                  {draftSchedule.quietHoursEnabled ? 'Enabled' : 'Off'}
                 </button>
               </div>
               <p className="text-xs text-[#A998C9]">
-                Quiet Hours restriction is disabled — automatic hourly check-ins run 24/7 ({draftSchedule.timezone}).
+                {draftSchedule.quietHoursEnabled
+                  ? `Automatic check-ins pause only during ${draftSchedule.quietStart}–${draftSchedule.quietEnd} (${draftSchedule.timezone}).`
+                  : `Quiet hours are off — automatic check-ins stay active every hour (${draftSchedule.timezone}).`}
               </p>
-              <div className="grid grid-cols-2 gap-3 opacity-45 pointer-events-none">
+              <div
+                className={`grid grid-cols-2 gap-3 transition-opacity ${
+                  draftSchedule.quietHoursEnabled ? 'opacity-100' : 'opacity-45 pointer-events-none'
+                }`}
+              >
                 <label className="block">
                   <span className="block text-[11px] font-medium text-[#C4B5FD] mb-1">Start</span>
                   <input
                     type="time"
-                    disabled
+                    disabled={!draftSchedule.quietHoursEnabled}
                     value={draftSchedule.quietStart}
                     onChange={(e) =>
                       setDraftSchedule((prev) => ({ ...prev, quietStart: e.target.value }))
@@ -1384,24 +1406,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         <span>Smart status:</span>
                         <span
                           className={`font-medium ${
-                            schedulerStatus?.smartState[cid] === 'thoughtful_support'
-                              ? 'text-[#C084FC]'
-                              : schedulerStatus?.smartState[cid] === 'busy_deferred' ||
-                                  schedulerStatus?.smartState[cid] === 'recent_chat' ||
-                                  schedulerStatus?.smartState[cid] === 'awaiting_reply'
-                                ? 'text-amber-300'
+                            schedulerStatus?.quietHoursActive
+                              ? 'text-amber-300'
+                              : schedulerStatus?.smartState[cid] === 'thoughtful_support'
+                                ? 'text-[#C084FC]'
                                 : 'text-[#4ADE80]'
                           }`}
                         >
-                          {schedulerStatus?.smartState[cid] === 'thoughtful_support'
-                            ? 'Thoughtful care mode'
-                            : schedulerStatus?.smartState[cid] === 'busy_deferred'
-                              ? 'Waiting (busy cue)'
-                              : schedulerStatus?.smartState[cid] === 'recent_chat'
-                                ? 'Waiting (recent chat)'
-                                : schedulerStatus?.smartState[cid] === 'awaiting_reply'
-                                  ? 'Paused (awaiting reply)'
-                                  : 'Ready'}
+                          {schedulerStatus?.quietHoursActive
+                            ? 'Paused (quiet hours)'
+                            : schedulerStatus?.smartState[cid] === 'thoughtful_support'
+                              ? 'Thoughtful care mode'
+                              : schedulerStatus?.smartState[cid] === 'awaiting_reply'
+                                ? 'Active (gentle check-in)'
+                                : 'Active'}
                         </span>
                       </div>
                       {(schedulerStatus?.goodMorningSentToday[cid] ||
